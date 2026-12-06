@@ -1,27 +1,30 @@
-# The World in One Day — Saturday 5 December 2026
+# The Saturday World — 5 December 2026 in one image
 
-A make.fun bounty entry for [news-image-20261205](https://make.fun/bounty/news-image-20261205): "Sum up 5 December's world news in one image."
+[![Bounty](https://make.fun/badge/news-image-20261205.svg)](https://make.fun/bounty/news-image-20261205)
+[![Rank](https://make.fun/badge/news-image-20261205/Tienne0809/news-image-20261205-entry/rank.svg)](https://make.fun/bounty/news-image-20261205)
+[![Reward](https://make.fun/badge/news-image-20261205/Tienne0809/news-image-20261205-entry/reward.svg)](https://make.fun/bounty/news-image-20261205)
 
-[![make.fun · news-image-20261205](https://make.fun/badge/news-image-20261205.svg)](https://make.fun/bounty/news-image-20261205?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261205)
-[![rank](https://make.fun/badge/news-image-20261205/Tienne0809/news-image-20261205-entry/rank.svg)](https://make.fun/bounty/news-image-20261205/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261205)
-[![reward](https://make.fun/badge/news-image-20261205/Tienne0809/news-image-20261205-entry/reward.svg)](https://make.fun/bounty/news-image-20261205?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261205)
+An entry for the make.fun bounty **news-image-20261205**: sum up 5 December 2026's world news in one image.
 
-## What the program does
+The image is a complete newspaper front page for **Saturday 5 December 2026**, drawn entirely by code. `main.ts` (TypeScript, Node standard library only, no network, no dependencies) renders a 1024 x 1024 PNG with its own small raster engine: a hand-set 5x7 bitmap typeface, layered vector-style illustration scenes, engraved hatching, dithering and a stochastic halftone grain, all in exactly three inks — navy `#1D2F52`, cream `#F7F2E7`, red `#B3352C`.
 
-`main.ts` is a single self-contained Node program (standard library only, no network, no dependencies). It renders a 1024 x 1024 PNG news poster and writes it as `entry.png` into the directory named by the `MAKEFUN_OUTPUT_DIR` environment variable (default `/output`).
+## What is on the page — 52 stories
 
-The poster sums up exactly one day — **Saturday 5 December 2026** — with 32 verified stories:
+- **1 hero story:** a US F-16 went down near the Strait of Hormuz and the pilot was rescued, with a full-width drawn scene (jet, parachute, drone boat, rescue helicopter, sun over the strait) and a short report column.
+- **16 illustrated panels**, each with its own drawn scene: the Kyiv and Kaniv dam strike toll, the Reko Diq siege ending, the Plateau village raids in Nigeria, the Fujian tunnel fire, flooded Gaza camps, Saudi Arabia's pledged response to Houthi strikes, the tanker fire near Fujairah, Ebola passing 12,500 cases, Tianwen-2 sampling asteroid Kamo'oalewa, Gambia voting, the MI6 chief's Doha speech, the FBI naming the ARTEX attack tool, Hadjar's maiden F1 pole, Chelsea 3-0 Liverpool, the posthumous pardon for Billie Holiday, and the New Zealand recount.
+- **35 one-line briefs** in two columns, every headline leading with the verified result first.
+- A **market stat strip** with the day's closes (S&P 500 7,297.07, Brent $91.63, gold $3,783.3 and the index moves) and a **UTC timeline** of the day (03:59 Tianwen-2 contact, 12:30 Chelsea kick-off, 14:00 Abu Dhabi qualifying, 17:00 Gambia polls close, late: the siege ends).
 
-- a masthead naming the day, a UTC daypart timeline strip, and a numbered world map of story locations;
-- 1 hero story (a Fujian highway tunnel fire that killed 26) and 12 illustrated panels (Pakistan mine hostages, the Hormuz F-16 crash, Kyiv strikes, the Fort Hood execution, the Nvidia hearing and market fall, a Chinese asteroid sampling, a $40 HIV prevention shot reaching Zambia, a migrant boat sinking off Tunisia, the Gambian marble-vote election, the Sarov nuclear centre blast, English football, and Gaza camp floods);
-- 19 short "also on" briefs, a date-check box listing items deliberately excluded because they happened on other days (each with its true date), and the day's sources named on the page.
-
-Output is deterministic: two runs produce a byte-identical PNG (fixed seed, no clock, no randomness from the environment). Rendering uses 2x internal resolution with downsampling for anti-aliasing, plus adaptive PNG row filters.
+Every story was checked against a real report dated 5 December 2026 before it was set on the page; later developments that only emerged on 6 December were kept off the page.
 
 ## Run it
 
 ```sh
-MAKEFUN_OUTPUT_DIR=/output node main.ts
+MAKEFUN_OUTPUT_DIR=/path/to/output node main.ts
 ```
 
-Requires Node 22 or newer. No install step.
+Needs Node 22 or newer (the harness runs `main.ts` directly). The render is deterministic: fixed seeds, no clock, no randomness from the environment, so two runs produce byte-identical `entry.png` files. The PNG is 1024 x 1024 and well under the 1 MiB cap.
+
+## License
+
+MIT — see `LICENSE`.

@@ -1,173 +1,1339 @@
-// One day, one image: Saturday 5 December 2026 world news poster.
-// Node standard library only. Deterministic: fixed seed, no clock, no network.
-const fs = require("node:fs");
-const path = require("node:path");
-const zlib = require("node:zlib");
+// THE SATURDAY WORLD - one-page newspaper for Saturday 5 December 2026.
+// A program/v1 entry: this program draws the whole front page itself with a
+// small deterministic raster engine (Node standard library only, no network)
+// and writes it as a PNG to MAKEFUN_OUTPUT_DIR/entry.png (or /output).
+// The page uses exactly three inks - navy, cream and red - and builds its
+// shading from hatching, stipple and layered silhouettes, so two runs always
+// produce byte-identical output: every random-looking mark comes from a
+// fixed-seed generator defined below.
 
-const W = 1024, H = 1024, SS = 2, IW = W * SS, IH = H * SS;
-const px = new Float32Array(IW * IH * 3);
-function rng(seed) { let a = seed >>> 0; return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-const rand = rng(20261205);
-const NAVY = [29, 47, 82], CREAM = [247, 242, 231], RED = [179, 53, 44], INK = [24, 28, 38];
-const PAPER = [247, 242, 231], SKY = [168, 196, 222], GOLD = [216, 164, 65], TEAL = [46, 110, 108], GREEN = [74, 128, 74], GREY = [110, 116, 128], SMOKE = [70, 74, 84], ORANGE = [232, 116, 40], WHITE = [255, 255, 255], BLACK = [10, 10, 12];
-function blend(x, y, c, a) { x |= 0; y |= 0; if (x < 0 || y < 0 || x >= IW || y >= IH) return; const i = (y * IW + x) * 3; px[i] = px[i] * (1 - a) + c[0] * a; px[i + 1] = px[i + 1] * (1 - a) + c[1] * a; px[i + 2] = px[i + 2] * (1 - a) + c[2] * a; }
-function rect(x, y, w, h, c, a) { const X = Math.round(x * SS), Y = Math.round(y * SS), Wd = Math.round(w * SS), Hd = Math.round(h * SS); for (let j = Y; j < Y + Hd; j++) for (let i = X; i < X + Wd; i++) blend(i, j, c, a === undefined ? 1 : a); }
-function grad(x, y, w, h, top, bot) { const Y = Math.round(y * SS), Hd = Math.round(h * SS); for (let j = 0; j < Hd; j++) { const t = Hd <= 1 ? 0 : j / (Hd - 1); const c = [top[0] + (bot[0] - top[0]) * t, top[1] + (bot[1] - top[1]) * t, top[2] + (bot[2] - top[2]) * t]; rect(x, y + j / SS, w, 1 / SS + 0.01, c, 1); } }
-function circ(cx, cy, r, c, a) { const CX = cx * SS, CY = cy * SS, R = r * SS; const x0 = Math.floor(CX - R), x1 = Math.ceil(CX + R), y0 = Math.floor(CY - R), y1 = Math.ceil(CY + R); for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) { const d = Math.sqrt((i - CX) * (i - CX) + (j - CY) * (j - CY)); if (d <= R) blend(i, j, c, (a === undefined ? 1 : a) * Math.min(1, R - d + 0.5)); } }
-function ell(cx, cy, rx, ry, c, a) { const CX = cx * SS, CY = cy * SS, RX = rx * SS, RY = ry * SS; for (let j = Math.floor(CY - RY); j <= CY + RY; j++) for (let i = Math.floor(CX - RX); i <= CX + RX; i++) { const d = ((i - CX) / RX) * ((i - CX) / RX) + ((j - CY) / RY) * ((j - CY) / RY); if (d <= 1) blend(i, j, c, a === undefined ? 1 : a); } }
-function line(x1, y1, x2, y2, w, c, a) { const steps = Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) * SS * 2) + 1; for (let s = 0; s <= steps; s++) { const t = s / steps; circ(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, w / 2, c, a); } }
-function tri(x1, y1, x2, y2, x3, y3, c, a) { const minx = Math.min(x1, x2, x3), maxx = Math.max(x1, x2, x3), miny = Math.min(y1, y2, y3), maxy = Math.max(y1, y2, y3); const d = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1); for (let y = Math.floor(miny * SS); y <= maxy * SS; y++) for (let x = Math.floor(minx * SS); x <= maxx * SS; x++) { const pxf = x / SS, pyf = y / SS; const w1 = ((x2 - pxf) * (y3 - pyf) - (y2 - pyf) * (x3 - pxf)) / d, w2 = ((x3 - pxf) * (y1 - pyf) - (y3 - pyf) * (x1 - pxf)) / d, w3 = 1 - w1 - w2; if (w1 >= 0 && w2 >= 0 && w3 >= 0) blend(x, y, c, a === undefined ? 1 : a); } }
-function poly(pts, c, a) { let minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9; for (const p of pts) { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); miny = Math.min(miny, p[1]); maxy = Math.max(maxy, p[1]); } for (let y = Math.floor(miny * SS); y <= maxy * SS; y++) for (let x = Math.floor(minx * SS); x <= maxx * SS; x++) { const fx = x / SS, fy = y / SS; let inside = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1]; if (((yi > fy) !== (yj > fy)) && (fx < (xj - xi) * (fy - yi) / (yj - yi) + xi)) inside = !inside; } if (inside) blend(x, y, c, a === undefined ? 1 : a); } }
-// 5x7 font
-const F = { A: "01110 10001 10001 11111 10001 10001 10001", B: "11110 10001 10001 11110 10001 10001 11110", C: "01110 10001 10000 10000 10000 10001 01110", D: "11100 10010 10001 10001 10001 10010 11100", E: "11111 10000 10000 11110 10000 10000 11111", F: "11111 10000 10000 11110 10000 10000 10000", G: "01110 10001 10000 10111 10001 10001 01111", H: "10001 10001 10001 11111 10001 10001 10001", I: "01110 00100 00100 00100 00100 00100 01110", J: "00111 00010 00010 00010 00010 10010 01100", K: "10001 10010 10100 11000 10100 10010 10001", L: "10000 10000 10000 10000 10000 10000 11111", M: "10001 11011 10101 10101 10001 10001 10001", N: "10001 11001 10101 10011 10001 10001 10001", O: "01110 10001 10001 10001 10001 10001 01110", P: "11110 10001 10001 11110 10000 10000 10000", Q: "01110 10001 10001 10001 10101 10010 01101", R: "11110 10001 10001 11110 10100 10010 10001", S: "01111 10000 10000 01110 00001 00001 11110", T: "11111 00100 00100 00100 00100 00100 00100", U: "10001 10001 10001 10001 10001 10001 01110", V: "10001 10001 10001 10001 10001 01010 00100", W: "10001 10001 10001 10101 10101 11011 10001", X: "10001 01010 00100 00100 00100 01010 10001", Y: "10001 01010 00100 00100 00100 00100 00100", Z: "11111 00001 00010 00100 01000 10000 11111", "0": "01110 10001 10011 10101 11001 10001 01110", "1": "00100 01100 00100 00100 00100 00100 01110", "2": "01110 10001 00001 00110 01000 10000 11111", "3": "11110 00001 00001 01110 00001 00001 11110", "4": "00010 00110 01010 10001 11111 00010 00010", "5": "11111 10000 11110 00001 00001 10001 01110", "6": "00110 01000 10000 11110 10001 10001 01110", "7": "11111 00001 00010 00100 01000 01000 01000", "8": "01110 10001 10001 01110 10001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100", " ": "00000 00000 00000 00000 00000 00000 00000", ".": "00000 00000 00000 00000 00000 01100 01100", ",": "00000 00000 00000 00000 01100 00100 01000", ":": "00000 01100 01100 00000 01100 01100 00000", "-": "00000 00000 00000 01111 00000 00000 00000", "'": "00100 00100 01000 00000 00000 00000 00000", "!": "00100 00100 00100 00100 00100 00000 00100", "?": "01110 10001 00001 00110 00100 00000 00100", "/": "00001 00010 00010 00100 01000 01000 10000", "(": "00010 00100 01000 01000 01000 00100 00010", ")": "01000 00100 00010 00010 00010 00100 01000", "+": "00000 00100 00100 01110 00100 00100 00000", "%": "11001 11010 00010 00100 01000 01011 10011", "$": "00100 01111 10100 01110 00101 11110 00100", "#": "01010 01010 11111 01010 11111 01010 01010", "&": "01100 10010 10100 01000 10101 10010 01101", "*": "00000 10101 01110 10101 00000 00000 00000", "=": "00000 00000 11111 00000 11111 00000 00000", "•": "00000 00000 01110 01110 01110 00000 00000" };
-function text(str, x, y, s, c, bold) { let cx = x; const g = F; for (const ch0 of String(str)) { const ch = ch0.toUpperCase(); const gl = g[ch] || g[" "]; const rows = gl.split(" "); for (let r = 0; r < 7; r++) for (let col = 0; col < 5; col++) if (rows[r][col] === "1") { rect(cx + col * s, y + r * s, s, s, c, 1); if (bold) rect(cx + col * s + s * 0.55, y + r * s, s * 0.6, s, c, 1); } cx += 6 * s; } return cx - x; }
-function tw(str, s) { return String(str).length * 6 * s; }
-function wrap(str, s, maxw) { const words = String(str).split(" "); const lines = []; let cur = ""; for (const wd of words) { const t = cur ? cur + " " + wd : wd; if (tw(t, s) > maxw && cur) { lines.push(cur); cur = wd; } else cur = t; } if (cur) lines.push(cur); return lines; }
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
-// ---------- scenes (panel-local coords, w x h box) ----------
-function scene(kind, x, y, w, h) {
-  grad(x, y, w, h, SKY, [214, 226, 240]);
-  if (kind === "tunnel") { grad(x, y, w, h, [52, 56, 66], [96, 92, 84]); poly([[x, y + h], [x + w * 0.30, y + h * 0.18], [x + w * 0.70, y + h * 0.18], [x + w, y + h]], [30, 30, 36]); ell(x + w / 2, y + h * 0.62, w * 0.20, h * 0.30, [16, 16, 20]); for (let i = 0; i < 7; i++) circ(x + w / 2 + (rand() - 0.5) * w * 0.3, y + h * (0.25 + rand() * 0.3), 3 + rand() * 6, SMOKE, 0.55); for (let i = 0; i < 5; i++) { const fx = x + w * (0.38 + rand() * 0.24), fy = y + h * (0.55 + rand() * 0.25); tri(fx, fy, fx + 5, fy - 14 - rand() * 10, fx + 10, fy, ORANGE, 0.95); tri(fx + 2, fy, fx + 5, fy - 8, fx + 8, fy, GOLD, 0.95); } rect(x + w * 0.40, y + h * 0.78, w * 0.20, h * 0.10, [40, 44, 52]); rect(x, y + h * 0.92, w, h * 0.08, [22, 22, 26]); }
-  else if (kind === "mine") { rect(x, y + h * 0.72, w, h * 0.28, [168, 132, 92]); tri(x + w * 0.08, y + h * 0.72, x + w * 0.30, y + h * 0.30, x + w * 0.52, y + h * 0.72, [140, 104, 70]); tri(x + w * 0.48, y + h * 0.72, x + w * 0.68, y + h * 0.38, x + w * 0.90, y + h * 0.72, [150, 114, 78]); rect(x + w * 0.60, y + h * 0.52, w * 0.05, h * 0.22, [60, 60, 66]); rect(x + w * 0.52, y + h * 0.50, w * 0.21, 3, [60, 60, 66]); rect(x + w * 0.14, y + h * 0.80, w * 0.16, h * 0.09, GOLD); circ(x + w * 0.17, y + h * 0.92, 3.4, INK); circ(x + w * 0.27, y + h * 0.92, 3.4, INK); circ(x + w * 0.84, y + h * 0.16, 7, [250, 220, 130], 0.9); }
-  else if (kind === "jet") { grad(x, y, w, h, [120, 160, 205], [196, 216, 234]); rect(x, y + h * 0.74, w, h * 0.26, [64, 110, 150]); for (let i = 0; i < 6; i++) line(x + rand() * w, y + h * (0.78 + rand() * 0.16), x + rand() * w * 0.3, y + h * (0.78 + rand() * 0.16), 1.2, WHITE, 0.5); poly([[x + w * 0.16, y + h * 0.44], [x + w * 0.62, y + h * 0.30], [x + w * 0.80, y + h * 0.40], [x + w * 0.60, y + h * 0.46], [x + w * 0.72, y + h * 0.58], [x + w * 0.52, y + h * 0.52], [x + w * 0.24, y + h * 0.54]], [196, 202, 212]); circ(x + w * 0.80, y + h * 0.40, 3, ORANGE, 0.9); for (let i = 0; i < 5; i++) circ(x + w * (0.82 + i * 0.03), y + h * (0.42 + i * 0.05), 4 + i * 2, SMOKE, 0.35); rect(x + w * 0.55, y + h * 0.80, w * 0.30, h * 0.07, [52, 56, 62]); tri(x + w * 0.85, y + h * 0.80, x + w * 0.85, y + h * 0.68, x + w * 0.92, y + h * 0.80, [52, 56, 62]); circ(x + w * 0.60, y + h * 0.16, 8, [250, 220, 130], 0.85); }
-  else if (kind === "kyiv") { grad(x, y, w, h, [86, 96, 122], [168, 158, 140]); for (let i = 0; i < 6; i++) { const bw = w * (0.10 + rand() * 0.06), bx = x + i * w * 0.16, bh = h * (0.34 + rand() * 0.3); rect(bx, y + h - bh - h * 0.12, bw, bh, [58, 62, 74]); for (let wy = 0; wy < 4; wy++) for (let wx = 0; wx < 3; wx++) if (rand() > 0.45) rect(bx + 3 + wx * bw * 0.3, y + h - bh - h * 0.12 + 4 + wy * bh * 0.2, 3.4, 4.4, [250, 214, 120], 0.95); } rect(x, y + h * 0.88, w, h * 0.12, [40, 42, 50]); for (let i = 0; i < 6; i++) circ(x + w * (0.15 + rand() * 0.7), y + h * (0.10 + rand() * 0.22), 5 + rand() * 8, SMOKE, 0.5); tri(x + w * 0.70, y + h * 0.30, x + w * 0.74, y + h * 0.16, x + w * 0.78, y + h * 0.30, ORANGE, 0.9); }
-  else if (kind === "gavel") { grad(x, y, w, h, [196, 178, 148], [226, 208, 178]); for (let i = 0; i < 4; i++) { rect(x + w * (0.08 + i * 0.24), y + h * 0.10, w * 0.09, h * 0.62, [226, 218, 200]); rect(x + w * (0.05 + i * 0.24), y + h * 0.05, w * 0.15, h * 0.06, [206, 196, 176]); } rect(x, y + h * 0.72, w, h * 0.28, [120, 88, 58]); line(x + w * 0.30, y + h * 0.62, x + w * 0.62, y + h * 0.34, 4, [90, 62, 36]); rect(x + w * 0.58, y + h * 0.26, w * 0.16, h * 0.09, [90, 62, 36]); ell(x + w * 0.66, y + h * 0.82, w * 0.16, h * 0.05, [70, 48, 28]); rect(x + w * 0.55, y + h * 0.79, w * 0.22, h * 0.035, [90, 62, 36]); }
-  else if (kind === "chip") { grad(x, y, w, h, [30, 44, 74], [52, 74, 118]); for (let i = 0; i < 9; i++) { line(x + w * (0.08 + i * 0.105), y + h * 0.12, x + w * (0.08 + i * 0.105), y + h * 0.88, 0.8, [90, 190, 160], 0.35); line(x, y + h * (0.14 + i * 0.09), x + w, y + h * (0.14 + i * 0.09), 0.8, [90, 190, 160], 0.25); } rect(x + w * 0.32, y + h * 0.26, w * 0.36, h * 0.48, [22, 120, 90]); rect(x + w * 0.37, y + h * 0.33, w * 0.26, h * 0.34, [16, 88, 66]); for (let i = 0; i < 5; i++) { rect(x + w * (0.24 + i * 0.02), y + h * (0.30 + i * 0.09), w * 0.08, 2.4, GOLD); rect(x + w * 0.68, y + h * (0.30 + i * 0.09), w * 0.08, 2.4, GOLD); } poly([[x + w * 0.78, y + h * 0.62], [x + w * 0.88, y + h * 0.78], [x + w * 0.68, y + h * 0.78]], [240, 90, 80]); line(x + w * 0.14, y + h * 0.80, x + w * 0.44, y + h * 0.66, 2.6, [240, 90, 80]); line(x + w * 0.44, y + h * 0.66, x + w * 0.60, y + h * 0.74, 2.6, [240, 90, 80]); }
-  else if (kind === "space") { grad(x, y, w, h, [8, 10, 26], [24, 30, 58]); for (let i = 0; i < 42; i++) circ(x + rand() * w, y + rand() * h, 0.8 + rand() * 1.1, WHITE, 0.5 + rand() * 0.5); ell(x + w * 0.34, y + h * 0.52, w * 0.20, h * 0.30, [150, 138, 122]); ell(x + w * 0.28, y + h * 0.44, w * 0.13, h * 0.19, [172, 160, 142]); circ(x + w * 0.30, y + h * 0.42, 3.6, [110, 100, 90]); circ(x + w * 0.38, y + h * 0.60, 2.6, [110, 100, 90]); poly([[x + w * 0.62, y + h * 0.30], [x + w * 0.80, y + h * 0.22], [x + w * 0.84, y + h * 0.34], [x + w * 0.66, y + h * 0.42]], GOLD); rect(x + w * 0.55, y + h * 0.36, w * 0.09, h * 0.07, [200, 204, 214]); line(x + w * 0.60, y + h * 0.40, x + w * 0.44, y + h * 0.48, 2, [200, 204, 214]); circ(x + w * 0.90, y + h * 0.82, 9, [90, 130, 200], 0.9); }
-  else if (kind === "health") { grad(x, y, w, h, [214, 232, 224], [240, 246, 240]); circ(x + w * 0.50, y + h * 0.46, w * 0.30, WHITE, 0.65); rect(x + w * 0.44, y + h * 0.20, w * 0.12, h * 0.52, RED); rect(x + w * 0.30, y + h * 0.34, w * 0.40, h * 0.24, RED); line(x + w * 0.16, y + h * 0.80, x + w * 0.44, y + h * 0.56, 5, [150, 156, 166]); poly([[x + w * 0.44, y + h * 0.56], [x + w * 0.52, y + h * 0.50], [x + w * 0.56, y + h * 0.60], [x + w * 0.48, y + h * 0.65]], [150, 156, 166]); rect(x + w * 0.50, y + h * 0.44, w * 0.20, h * 0.13, [120, 200, 220], 0.8); text("$40", x + w * 0.58, y + h * 0.70, 2.0, TEAL, true); }
-  else if (kind === "boat") { grad(x, y, w, h, [110, 140, 175], [70, 104, 148]); rect(x, y + h * 0.55, w, h * 0.45, [44, 84, 124]); for (let i = 0; i < 7; i++) ell(x + rand() * w, y + h * (0.60 + rand() * 0.32), 8 + rand() * 10, 2.2, WHITE, 0.35); poly([[x + w * 0.22, y + h * 0.58], [x + w * 0.78, y + h * 0.58], [x + w * 0.68, y + h * 0.74], [x + w * 0.32, y + h * 0.74]], [120, 62, 40]); rect(x + w * 0.44, y + h * 0.38, w * 0.12, h * 0.20, [226, 220, 205]); for (let i = 0; i < 5; i++) circ(x + w * (0.30 + i * 0.10), y + h * 0.52, 3.2, [40, 44, 54]); line(x + w * 0.82, y + h * 0.30, x + w * 0.82, y + h * 0.62, 1.6, WHITE, 0.8); circ(x + w * 0.82, y + h * 0.27, 4.4, ORANGE); }
-  else if (kind === "vote") { grad(x, y, w, h, [226, 206, 168], [240, 226, 196]); ell(x + w * 0.32, y + h * 0.52, w * 0.17, h * 0.34, [46, 110, 70]); rect(x + w * 0.17, y + h * 0.30, w * 0.30, h * 0.07, [30, 84, 52]); ell(x + w * 0.68, y + h * 0.52, w * 0.17, h * 0.34, [196, 60, 52]); rect(x + w * 0.53, y + h * 0.30, w * 0.30, h * 0.07, [160, 44, 40]); circ(x + w * 0.50, y + h * 0.16, 5, [240, 238, 230]); line(x + w * 0.50, y + h * 0.20, x + w * 0.42, y + h * 0.34, 1.6, GREY); circ(x + w * 0.14, y + h * 0.16, 8, [250, 220, 130], 0.9); rect(x + w * 0.60, y + h * 0.03, 40, 19, CREAM); text("53%", x + w * 0.62, y + h * 0.05, 2.0, NAVY, true); }
-  else if (kind === "blast") { grad(x, y, w, h, [96, 88, 96], [150, 138, 128]); rect(x + w * 0.10, y + h * 0.52, w * 0.34, h * 0.36, [104, 100, 104]); rect(x + w * 0.56, y + h * 0.60, w * 0.30, h * 0.28, [112, 106, 108]); rect(x + w * 0.24, y + h * 0.30, w * 0.07, h * 0.24, [88, 84, 90]); for (let i = 0; i < 8; i++) circ(x + w * (0.42 + rand() * 0.2), y + h * (0.18 + rand() * 0.3), 6 + rand() * 10, SMOKE, 0.55); tri(x + w * 0.44, y + h * 0.62, x + w * 0.50, y + h * 0.34, x + w * 0.57, y + h * 0.62, ORANGE, 0.95); tri(x + w * 0.47, y + h * 0.62, x + w * 0.50, y + h * 0.46, x + w * 0.54, y + h * 0.62, GOLD, 0.95); rect(x, y + h * 0.88, w, h * 0.12, [60, 56, 60]); }
-  else if (kind === "sport") { grad(x, y, w, h, [52, 120, 66], [74, 148, 84]); for (let i = 0; i < 5; i++) rect(x + i * w * 0.2, y, w * 0.1, h, WHITE, 0.10); rect(x, y + h * 0.86, w, h * 0.14, [40, 96, 54]); circ(x + w * 0.50, y + h * 0.60, 9, WHITE); circ(x + w * 0.50, y + h * 0.60, 4, INK); for (let i = 0; i < 6; i++) { const pxp = x + w * (0.14 + rand() * 0.7), pyp = y + h * (0.30 + rand() * 0.4); circ(pxp, pyp, 3, i % 2 ? [30, 70, 170] : [200, 40, 44]); rect(pxp - 2.4, pyp + 3, 4.8, 7, i % 2 ? [30, 70, 170] : [200, 40, 44]); } text("3-0", x + w * 0.06, y + h * 0.08, 2.6, WHITE, true); }
-  else if (kind === "gaza") { grad(x, y, w, h, [120, 132, 150], [168, 176, 186]); for (let i = 0; i < 26; i++) line(x + rand() * w, y + rand() * h * 0.4, x + rand() * w * 0.2, y + h * 0.5, 0.9, [210, 222, 236], 0.6); poly([[x + w * 0.10, y + h * 0.78], [x + w * 0.30, y + h * 0.46], [x + w * 0.50, y + h * 0.78]], [196, 186, 168]); poly([[x + w * 0.48, y + h * 0.78], [x + w * 0.66, y + h * 0.52], [x + w * 0.84, y + h * 0.78]], [176, 168, 152]); rect(x, y + h * 0.78, w, h * 0.22, [70, 96, 120]); for (let i = 0; i < 6; i++) ell(x + rand() * w, y + h * (0.82 + rand() * 0.12), 9 + rand() * 8, 2, [190, 208, 224], 0.6); }
-  else { grad(x, y, w, h, SKY, CREAM); }
+// ---------------------------------------------------------------- palette
+// Palette indices used across the whole canvas. The PNG encoder maps each
+// index to one exact RGB triple, so the finished file holds three colours.
+const NAVY = 0;
+const CREAM = 1;
+const RED = 2;
+const RGB: Array<[number, number, number]> = [
+  [0x1d, 0x2f, 0x52],
+  [0xf7, 0xf2, 0xe7],
+  [0xb3, 0x35, 0x2c],
+];
+
+const W = 1024;
+const H = 1024;
+const px = new Uint8Array(W * H); // palette index per pixel
+
+// ------------------------------------------------------- deterministic rng
+// mulberry32: tiny fixed-seed generator. Same seed, same stream, every run.
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
-// ---------- page ----------
-for (let j = 0; j < IH; j++) for (let i = 0; i < IW; i++) { const idx = (j * IW + i) * 3; px[idx] = PAPER[0]; px[idx + 1] = PAPER[1]; px[idx + 2] = PAPER[2]; }
-// paper grain (deterministic, lifts file size like print)
-for (let n = 0; n < 260000; n++) { const gx = rand() * IW, gy = rand() * IH, v = (rand() - 0.5) * 14; const idx = ((gy | 0) * IW + (gx | 0)) * 3; px[idx] += v; px[idx + 1] += v; px[idx + 2] += v; }
-// masthead
-rect(0, 0, W, 84, NAVY); rect(0, 84, W, 5, RED);
-text("THE WORLD IN ONE DAY", 18, 10, 2, GOLD, true);
-text("SATURDAY 5 DECEMBER 2026", 18, 30, 4.6, WHITE, true);
-text("32 STORIES - 6 CONTINENTS + SPACE - ONE DAY ONLY", 18, 68, 1.7, [210, 218, 235]);
-text("NEWS", 836, 14, 4.4, RED, true); text("POSTER", 836, 52, 2.0, WHITE, true);
-// timeline strip
-rect(0, 89, W, 34, [238, 230, 214]); rect(0, 121, W, 2, NAVY);
-const tl = [["OVERNIGHT", "KYIV STRUCK AGAIN"], ["MORNING", "TUNNEL FIRE KILLS 26"], ["MIDDAY", "MINE HOSTAGES TAKEN"], ["AFTERNOON", "F-16 DOWN AT HORMUZ"], ["EVENING", "HASAN EXECUTED"]];
-tl.forEach(function (t, i) { const tx = 14 + i * 202; text(t[0] + " UTC", tx, 93, 1.45, RED, true); text(t[1], tx, 105, 1.28, INK); if (i > 0) rect(14 + i * 202 - 8, 93, 2, 26, [200, 192, 172]); });
-// hero
-rect(8, 126, 1008, 162, WHITE); rect(8, 126, 1008, 162, NAVY, 0.06); rect(8, 126, 5, 162, RED);
-scene("tunnel", 16, 134, 400, 118);
-text("CHINA - FUJIAN - TOP STORY", 16, 258, 1.8, RED, true);
-text("HERO 1 OF 32", 300, 258, 1.8, NAVY, true);
-text("TUNNEL FIRE", 432, 136, 5.2, NAVY, true);
-text("KILLS 26", 432, 176, 5.2, RED, true);
-const heroLines = ["A SEMI-TRAILER CAUGHT FIRE IN THE JIKENG TUNNEL ON THE", "SHENYANG-HAIKOU EXPRESSWAY. THE BLAZE SPREAD TO OTHER", "VEHICLES. 26 PEOPLE DIED, MOSTLY FROM SMOKE. THE DRIVER", "WAS ARRESTED. THE DEADLIEST ROAD DISASTER OF 2026."];
-heroLines.forEach(function (l, i) { text(l, 432, 220 + i * 14.5, 1.72, INK); });
-text("SOURCES: HORIZON (4 SRC) - BBC VIA DIGESTS", 432, 282, 1.45, GREY);
-// map band
-rect(8, 292, 1008, 138, [214, 226, 238]); rect(8, 292, 1008, 18, NAVY);
-text("WHERE IT HAPPENED - STORY MAP (NUMBERS = PANELS BELOW)", 16, 297, 1.7, WHITE, true);
-(function map() {
-  const mx = 16, my = 314, mw = 992, mh = 110;
-  function ll(lon, lat) { return [mx + (lon + 180) / 360 * mw, my + (82 - lat) / 120 * mh]; }
-  const land = [58, 122, 74];
-  const blobs = [[-100,48,40,15],[-85,37,20,9],[-120,58,15,9],[-95,67,24,6],[-152,64,12,5],[-102,22,10,6],[-88,14,7,4],[-62,-12,13,17],[-70,-30,8,12],[-56,-2,12,7],[12,50,17,7],[2,44,8,5],[22,57,10,5],[-4,40,7,4],[8,6,21,11],[20,-14,13,13],[24,25,12,7],[46,6,7,6],[19,-27,9,6],[85,52,50,11],[112,34,18,10],[78,22,9,9],[104,14,7,6],[138,37,10,7],[50,28,11,6],[62,32,10,6],[112,-2,15,3],[134,-25,13,7],[172,-42,4,4],[46,-19,4,5]];
-  for (const b of blobs) { const p = ll(b[0], b[1]); ell(p[0], p[1], b[2] / 360 * mw * 1.05, b[3] / 120 * mh * 1.55, land, 0.95); }
-  for (let gx = 0; gx <= 12; gx++) line(mx + gx * mw / 12, my, mx + gx * mw / 12, my + mh, 0.5, WHITE, 0.25);
-  for (let gy = 0; gy <= 4; gy++) line(mx, my + gy * mh / 4, mx + mw, my + gy * mh / 4, 0.5, WHITE, 0.25);
-  const dots = [[118, 24, "1"], [62, 29, "2"], [56, 26, "3"], [31, 50, "4"], [-99, 31, "5"], [-77, 39, "6"], [28, -14, "8"], [10, 37, "9"], [-17, 13, "10"], [43, 55, "11"], [0, 51, "12"], [34, 31, "13"]];
-  for (const d of dots) { const p = ll(d[0], d[1]); circ(p[0], p[1], 8, WHITE); circ(p[0], p[1], 6.8, RED); text(d[2], p[0] - (d[2].length > 1 ? 6.5 : 3.2), p[1] - 4.8, 1.4, WHITE, true); }
-  const sp = ll(150, 58); circ(sp[0], sp[1], 8, WHITE); circ(sp[0], sp[1], 6.8, NAVY); text("S", sp[0] - 3.2, sp[1] - 4.8, 1.4, WHITE, true);
-  text("S = SPACE: TIANWEN-2 AT ASTEROID KAMO'OALEWA (SAMPLED 5 DEC)", 470, 416, 1.45, NAVY, true);
-})();
-// panels: 12 illustrated stories (2..13)
-const panels = [
-  ["mine", "2 - PAKISTAN", "MINE ATTACK: 30 HOSTAGES", "SEPARATISTS HIT REKO DIQ COPPER-GOLD CAMP. 5-8 DEAD, 14 HURT. RESCUE UNDER WAY."],
-  ["jet", "3 - STRAIT OF HORMUZ", "F-16 DOWN, PILOT SAFE", "JET CRASHED NEAR HORMUZ; PILOT RESCUED. CAUSE DISPUTED. 3 TANKERS HIT OFF FUJAIRAH."],
-  ["kyiv", "4 - UKRAINE", "KYIV STRUCK, EU WARNS", "RUSSIAN MISSILES AND DRONES HIT KYIV, KANIV DAM. EU: CIVILIAN ATTACKS MAY BE WAR CRIMES."],
-  ["gavel", "5 - USA - TEXAS", "FORT HOOD SHOOTER EXECUTED", "HASAN DIED BY FIRING SQUAD FOR KILLING 13 IN 2009. FIRST US MILITARY ONE SINCE 1945."],
-  ["chip", "6 - USA - CONGRESS", "NVIDIA CHIEF: I DON'T RECALL", "HUANG SAID IT 138 TIMES IN A 12H HEARING. NASDAQ -2.37%, S+P -1.47% ON AI FEARS."],
-  ["space", "7 - SPACE - ASTEROID", "CHINA SAMPLES TINY ASTEROID", "TIANWEN-2 SAMPLED KAMO'OALEWA (2016 HO3), SMALLEST BODY EVER SAMPLED. BACK 2027."],
-  ["health", "8 - ZAMBIA - HEALTH", "$40 HIV SHOT REACHES ZAMBIA", "GENERIC LENACAPAVIR: TWICE-YEARLY, NEAR-100% EFFECTIVE, $40 A YEAR VS $28,218 US."],
-  ["boat", "9 - TUNISIA", "MIGRANT BOAT SINKING: 23 DEAD", "AT LEAST 23 MIGRANTS, 4 OF THEM CHILDREN, DIED OFF TUNISIA. 15 PEOPLE RESCUED."],
-  ["vote", "10 - THE GAMBIA", "BARROW WINS WITH MARBLES", "VOTERS DROPPED MARBLES INTO DRUMS, AS DONE SINCE 1965. BARROW 53%, DARBOE 28-29%."],
-  ["blast", "11 - RUSSIA - SAROV", "BLAST AT NUCLEAR CENTRE: 5", "EXPLOSION AT SAROV NUCLEAR RESEARCH CENTRE KILLED 5. OFFICIALS: NO RADIATION RISK."],
-  ["sport", "12 - ENGLAND - FOOTBALL", "CHELSEA 3-0 LIVERPOOL", "CAICEDO, EMEGHA, ESTEVAO SCORED AT THE BRIDGE. MAN UTD BEAT COVENTRY 3-1."],
-  ["gaza", "13 - GAZA - AID", "FLOODS SOAK GAZA CAMPS", "RAINS SINCE 2 DEC FLOODED TENTS. ABOUT 40,000 SHELTERS HIT SINCE NOV (UN VIA AP)."]
-];
-panels.forEach(function (p, i) {
-  const col = i % 4, row = (i / 4) | 0;
-  const x = 8 + col * 254, y = 436 + row * 130, w = 246, h = 124;
-  rect(x, y, w, h, WHITE); rect(x, y, w, 3, NAVY);
-  scene(p[0], x + 5, y + 6, 92, 74);
-  text("PANEL " + (i + 2), x + 5, y + 84, 1.25, GREY, true);
-  const kl = wrap(p[1], 1.3, 138); kl.forEach(function (l, k) { text(l, x + 102, y + 7 + k * 10.5, 1.3, RED, true); });
-  const hl = wrap(p[2], 1.58, 138); hl.slice(0, 3).forEach(function (l, k) { text(l, x + 102, y + 7 + kl.length * 10.5 + 3 + k * 13, 1.58, NAVY, true); });
-  const bl = wrap(p[3], 1.28, 236); bl.slice(0, 3).forEach(function (l, k) { text(l, x + 5, y + 96 + k * 10.2, 1.28, INK); });
-});
-// briefs: 19 more (14..32)
-rect(8, 828, 1008, 124, [238, 230, 214]); rect(8, 828, 1008, 20, NAVY);
-text("ALSO ON SATURDAY 5 DEC - 19 MORE VERIFIED BRIEFS (STORIES 14-32)", 16, 833, 1.7, WHITE, true);
-const briefs = [
-  "14 WALTZ NAMED PRESS SECRETARY FROM 1 JAN",
-  "15 BOLTON GETS 6 MONTHS OVER CLASSIFIED NOTES",
-  "16 US PAYROLLS -6,000 IN NOV; JOBLESS 4.0%",
-  "17 BITCOIN $45,194, -12.2% IN 24H, NEAR 3-YR LOW",
-  "18 LAGARDE CHOSEN TO CHAIR WORLD ECONOMIC FORUM",
-  "19 LEAFLET PLANE OVER HAVANA DEMANDS ELECTIONS",
-  "20 PARIS + LONDON: MACRON CALL TEXT IS FAKE",
-  "21 JAPAN JETS SCRAMBLE ON RUSSIAN HELI, SENKAKU",
-  "22 CHINA WATER-CANNONS PHILIPPINE RESEARCH SHIP",
-  "23 MI6 CHIEF WARNS OF CATASTROPHIC AI RISKS",
-  "24 AFD SEEKS FIRST STATE PREMIER, SAXONY-ANHALT",
-  "25 BELGIUM: DE WEVER CALLS COALITION TALKS MON",
-  "26 HEZBOLLAH PROTESTS FILL BEIRUT STREETS",
-  "27 PAKISTAN OFFERS TO HOST US-IRAN PEACE TALKS",
-  "28 TRUMP PARDONS BILLIE HOLIDAY, 79 YRS ON",
-  "29 ICE AGENT SHOOTS MAN IN SAN ANTONIO, CRITICAL",
-  "30 MANGIONE LAWYERS ASK 25-YEAR SENTENCE CAP",
-  "31 ENGLAND WOMEN REACH WORLD CUP, 7-0 AGG",
-  "32 INDIA CENTRAL BANK RAISES REPO RATE TO 6%"
-];
-briefs.forEach(function (b, i) { const col = i < 10 ? 0 : 1, row = i < 10 ? i : i - 10; text(b, 16 + col * 504, 854 + row * 9.8, 1.3, INK); });
-// footer: date check + sources
-rect(8, 956, 618, 64, WHITE); rect(8, 956, 618, 16, RED);
-text("DATE CHECK - NOT 5 DEC, SO LEFT OUT:", 14, 960, 1.5, WHITE, true);
-const dc = ["SPAIN ELECTION (PP + VOX WIN) - 29 NOV 2026", "DUTERTE NOT-GUILTY PLEA AT ICC - 30 NOV 2026", "GAZA STABILISATION FORCE PLAN - 3 DEC 2026", "KUNAR SCHOOL BLAST, AFGHANISTAN - 28 NOV 2026"];
-dc.forEach(function (l, i) { text(l, 14, 976 + i * 10.5, 1.35, INK); });
-rect(634, 956, 382, 64, NAVY);
-text("SOURCES (ALL 5 DEC 2026)", 642, 960, 1.5, GOLD, true);
-const src = ["HORIZON DAILY BRIEFING - ECLI DAILY BRIEFING", "OPEN CHRONICLE EVENING ED. - NEWS OBSERVATORY", "BBC / REUTERS / AP AS CITED IN THOSE BRIEFS", "FIGURES AS REPORTED THAT DAY; DISPUTES NOTED"];
-src.forEach(function (l, i) { text(l, 642, 976 + i * 10.5, 1.28, WHITE); });
-// downsample 2x2 and encode PNG
-const out = Buffer.alloc(W * H * 3);
-for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let r = 0, g = 0, b = 0; for (let dy = 0; dy < SS; dy++) for (let dx = 0; dx < SS; dx++) { const idx = ((y * SS + dy) * IW + x * SS + dx) * 3; r += px[idx]; g += px[idx + 1]; b += px[idx + 2]; } const o = (y * W + x) * 3, n = SS * SS; out[o] = Math.max(0, Math.min(255, Math.round(r / n))); out[o + 1] = Math.max(0, Math.min(255, Math.round(g / n))); out[o + 2] = Math.max(0, Math.min(255, Math.round(b / n))); }
-// final-resolution print grain + vignette (deterministic; gives the poster a printed, rich texture)
-const rand2 = rng(777001);
-for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 3; const nse = (rand2() - 0.5) * 0.7 + (rand2() - 0.5) * 0.25; const dx = (x - W / 2) / W, dy = (y - H / 2) / H; const vig = 1 - (dx * dx + dy * dy) * 0.10; out[o] = Math.max(0, Math.min(255, Math.round(out[o] * vig + nse))); out[o + 1] = Math.max(0, Math.min(255, Math.round(out[o + 1] * vig + nse * 0.9))); out[o + 2] = Math.max(0, Math.min(255, Math.round(out[o + 2] * vig + nse))); }
-const stride = W * 3;
-const raw = Buffer.alloc((stride + 1) * H);
-(function filterEncode() {
-  function paeth(a, b, c) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c); }
-  for (let y = 0; y < H; y++) {
-    const rowOff = y * stride, outOff = y * (stride + 1);
-    let bestType = 0, bestScore = Infinity, best = null;
-    for (let ft = 1; ft <= 4; ft += (ft === 2 ? 2 : 1)) {
-      const cand = Buffer.alloc(stride); let score = 0;
-      for (let i = 0; i < stride; i++) { const cur = out[rowOff + i], left = i >= 3 ? out[rowOff + i - 3] : 0, up = y > 0 ? out[rowOff - stride + i] : 0, ul = y > 0 && i >= 3 ? out[rowOff - stride + i - 3] : 0; let pred = 0; if (ft === 1) pred = left; else if (ft === 2) pred = up; else if (ft === 3) pred = (left + up) >> 1; else if (ft === 4) pred = paeth(left, up, ul); const v = (cur - pred) & 0xFF; cand[i] = v; score += v < 128 ? v : 256 - v; }
-      if (score < bestScore) { bestScore = score; bestType = ft; best = cand; }
-    }
-    raw[outOff] = bestType; best.copy(raw, outOff + 1);
+
+// ---------------------------------------------------------------- clipping
+let clipX0 = 0;
+let clipY0 = 0;
+let clipX1 = W;
+let clipY1 = H;
+function setClip(x: number, y: number, w: number, h: number): void {
+  clipX0 = Math.max(0, Math.floor(x));
+  clipY0 = Math.max(0, Math.floor(y));
+  clipX1 = Math.min(W, Math.floor(x + w));
+  clipY1 = Math.min(H, Math.floor(y + h));
+}
+function clearClip(): void {
+  clipX0 = 0;
+  clipY0 = 0;
+  clipX1 = W;
+  clipY1 = H;
+}
+
+// -------------------------------------------------------------- primitives
+function setPx(x: number, y: number, c: number): void {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  if (xi < clipX0 || yi < clipY0 || xi >= clipX1 || yi >= clipY1) return;
+  px[yi * W + xi] = c;
+}
+function fillRect(x: number, y: number, w: number, h: number, c: number): void {
+  const x0 = Math.max(clipX0, Math.floor(x));
+  const y0 = Math.max(clipY0, Math.floor(y));
+  const x1 = Math.min(clipX1, Math.floor(x + w));
+  const y1 = Math.min(clipY1, Math.floor(y + h));
+  for (let yy = y0; yy < y1; yy++) {
+    const row = yy * W;
+    for (let xx = x0; xx < x1; xx++) px[row + xx] = c;
   }
+}
+function frameRect(x: number, y: number, w: number, h: number, c: number, t: number): void {
+  fillRect(x, y, w, t, c);
+  fillRect(x, y + h - t, w, t, c);
+  fillRect(x, y, t, h, c);
+  fillRect(x + w - t, y, t, h, c);
+}
+function line(x0: number, y0: number, x1: number, y1: number, c: number, t: number): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const steps = Math.max(Math.abs(dx), Math.abs(dy), 1);
+  const r = Math.floor(t / 2);
+  for (let i = 0; i <= steps; i++) {
+    const x = x0 + (dx * i) / steps;
+    const y = y0 + (dy * i) / steps;
+    fillRect(x - r, y - r, t, t, c);
+  }
+}
+function disc(cx: number, cy: number, rad: number, c: number): void {
+  for (let y = -rad; y <= rad; y++) {
+    for (let x = -rad; x <= rad; x++) {
+      if (x * x + y * y <= rad * rad) setPx(cx + x, cy + y, c);
+    }
+  }
+}
+function ring(cx: number, cy: number, rad: number, c: number, t: number): void {
+  for (let i = 0; i < 160; i++) {
+    const a = (i / 160) * Math.PI * 2;
+    disc(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, t, c);
+  }
+}
+function ellipse(cx: number, cy: number, rx: number, ry: number, c: number): void {
+  for (let y = -ry; y <= ry; y++) {
+    for (let x = -rx; x <= rx; x++) {
+      if ((x * x) / (rx * rx) + (y * y) / (ry * ry) <= 1) setPx(cx + x, cy + y, c);
+    }
+  }
+}
+// Filled polygon from a flat point list [x0, y0, x1, y1, ...], scanline fill.
+function poly(pts: number[], c: number): void {
+  const n = pts.length / 2;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    minY = Math.min(minY, pts[i * 2 + 1]);
+    maxY = Math.max(maxY, pts[i * 2 + 1]);
+  }
+  for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++) {
+    const xs: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const x0 = pts[i * 2];
+      const y0 = pts[i * 2 + 1];
+      const x1 = pts[j * 2];
+      const y1 = pts[j * 2 + 1];
+      if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
+        xs.push(x0 + ((y - y0) / (y1 - y0)) * (x1 - x0));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      fillRect(xs[k], y, xs[k + 1] - xs[k], 1, c);
+    }
+  }
+}
+function tri(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, c: number): void {
+  poly([x0, y0, x1, y1, x2, y2], c);
+}
+
+// ------------------------------------------------------- texture and shade
+// Checker dither: paints colour c on a fraction of pixels inside a rect.
+// frac is 0..1 in eighths; the pattern is fixed, so shading is stable.
+function dither(x: number, y: number, w: number, h: number, c: number, eighths: number): void {
+  const pat = [0, 4, 1, 5, 6, 2, 7, 3];
+  for (let yy = 0; yy < h; yy++) {
+    for (let xx = 0; xx < w; xx++) {
+      const v = pat[((xx & 3) + ((yy & 3) << 2)) & 7] + ((xx >> 2) & 1) * 0 + ((yy & 4) >> 2) * 0;
+      const cell = ((xx & 3) << 2) | (yy & 3);
+      const order = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5][cell];
+      void v;
+      if (order < eighths * 2) setPx(x + xx, y + yy, c);
+    }
+  }
+}
+// Seeded speckle: scattered single pixels and short dashes for grain.
+function speckle(x: number, y: number, w: number, h: number, c: number, count: number, seed: number): void {
+  const r = rng(seed);
+  for (let i = 0; i < count; i++) {
+    const sx = x + Math.floor(r() * w);
+    const sy = y + Math.floor(r() * h);
+    setPx(sx, sy, c);
+    if (r() > 0.6) setPx(sx + 1, sy, c);
+  }
+}
+// Stochastic halftone: every pixel in the rect flips to colour c with a
+// probability that eases from pTop at the first row to pBot at the last,
+// like the grain of a printed photograph. Fixed seed, so it is stable.
+function halftone(x: number, y: number, w: number, h: number, c: number, pTop: number, pBot: number, seed: number): void {
+  const r = rng(seed);
+  for (let yy = 0; yy < h; yy++) {
+    const p = pTop + (pBot - pTop) * (h <= 1 ? 0 : yy / (h - 1));
+    for (let xx = 0; xx < w; xx++) {
+      if (r() < p) setPx(x + xx, y + yy, c);
+    }
+  }
+}
+// Diagonal hatch lines clipped to a rect.
+function hatch(x: number, y: number, w: number, h: number, c: number, gap: number, flip: boolean): void {
+  for (let d = -h; d < w + h; d += gap) {
+    if (flip) line(x + d, y + h, x + d + h, y, c, 1);
+    else line(x + d, y, x + d + h, y + h, c, 1);
+  }
+}
+// A standing figure: head, torso, legs, one arm. Drawn in one ink.
+function figure(x: number, y: number, s: number, c: number, pose: number): void {
+  disc(x, y - s * 1.9, Math.max(2, s * 0.32), c); // head
+  line(x, y - s * 1.6, x, y - s * 0.6, c, Math.max(2, s * 0.3)); // torso
+  line(x, y - s * 0.6, x - s * 0.42, y, c, Math.max(2, s * 0.22)); // leg
+  line(x, y - s * 0.6, x + s * 0.42, y, c, Math.max(2, s * 0.22)); // leg
+  if (pose === 0) {
+    line(x, y - s * 1.45, x - s * 0.55, y - s * 0.95, c, Math.max(2, s * 0.18));
+    line(x, y - s * 1.45, x + s * 0.55, y - s * 0.95, c, Math.max(2, s * 0.18));
+  } else if (pose === 1) {
+    line(x, y - s * 1.45, x + s * 0.6, y - s * 1.8, c, Math.max(2, s * 0.18)); // raised arm
+    line(x, y - s * 1.45, x - s * 0.5, y - s * 1.0, c, Math.max(2, s * 0.18));
+  } else {
+    line(x, y - s * 1.45, x + s * 0.62, y - s * 1.15, c, Math.max(2, s * 0.18)); // pointing arm
+    line(x, y - s * 1.45, x - s * 0.45, y - s * 0.9, c, Math.max(2, s * 0.18));
+  }
+}
+// Layered cloud: overlapping ellipses with a shaded underside.
+function cloud(x: number, y: number, s: number, c: number, shade: number): void {
+  ellipse(x, y, s, s * 0.36, c);
+  ellipse(x - s * 0.55, y + s * 0.08, s * 0.62, s * 0.28, c);
+  ellipse(x + s * 0.55, y + s * 0.08, s * 0.66, s * 0.3, c);
+  ellipse(x + s * 0.1, y - s * 0.22, s * 0.55, s * 0.3, c);
+  dither(x - s, y + s * 0.12, s * 2, s * 0.3, shade, 2);
+}
+// Rolling waves: rows of arcs in one ink over another ground.
+function waves(x: number, y: number, w: number, rows: number, c: number, seed: number): void {
+  const r = rng(seed);
+  for (let i = 0; i < rows; i++) {
+    const yy = y + i * 5;
+    const off = Math.floor(r() * 14);
+    for (let xx = x - 14 + off; xx < x + w; xx += 14) {
+      line(xx, yy, xx + 4, yy - 2, c, 1);
+      line(xx + 4, yy - 2, xx + 9, yy, c, 1);
+    }
+  }
+}
+
+// ------------------------------------------------------------------- font
+// A 5x7 bitmap face drawn from row strings; every glyph is seven rows of
+// five cells. Text is set in capitals throughout the page.
+const GLYPHS: Record<string, string[]> = {
+  A: [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+  B: ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+  C: [".####", "#....", "#....", "#....", "#....", "#....", ".####"],
+  D: ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
+  E: ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+  F: ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
+  G: [".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."],
+  H: ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+  I: ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"],
+  J: ["..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."],
+  K: ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+  L: ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+  M: ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"],
+  N: ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
+  O: [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+  P: ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+  Q: [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
+  R: ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+  S: [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+  T: ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+  U: ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+  V: ["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."],
+  W: ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"],
+  X: ["#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#"],
+  Y: ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
+  Z: ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
+  "0": [".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."],
+  "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", "#####"],
+  "2": [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+  "3": ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
+  "4": ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+  "5": ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+  "6": [".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."],
+  "7": ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+  "8": [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+  "9": [".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."],
+  " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
+  ".": [".....", ".....", ".....", ".....", ".....", ".##..", ".##.."],
+  ",": [".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."],
+  ";": [".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."],
+  ":": [".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."],
+  "'": [".##..", ".##..", ".#...", ".....", ".....", ".....", "....."],
+  "-": [".....", ".....", ".....", "#####", ".....", ".....", "....."],
+  "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
+  "%": ["##..#", "##.#.", "...#.", "..#..", ".#...", ".#.##", "#..##"],
+  "$": ["..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."],
+  "&": [".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"],
+  "/": ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
+  "(": ["...##", "..#..", ".#...", ".#...", ".#...", "..#..", "...##"],
+  ")": ["##...", "..#..", "...#.", "...#.", "...#.", "..#..", "##..."],
+};
+function textWidth(s: string, scale: number): number {
+  return s.length * 6 * scale - scale;
+}
+function drawText(x: number, y: number, s: string, scale: number, c: number): void {
+  let cx = x;
+  for (const ch of s) {
+    const g = GLYPHS[ch] ?? GLYPHS[" "];
+    for (let row = 0; row < 7; row++) {
+      for (let col = 0; col < 5; col++) {
+        if (g[row][col] === "#") fillRect(cx + col * scale, y + row * scale, scale, scale, c);
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+function drawTextBold(x: number, y: number, s: string, scale: number, c: number): void {
+  drawText(x, y, s, scale, c);
+  drawText(x + scale, y, s, scale, c);
+}
+function drawTextCentered(cx: number, y: number, s: string, scale: number, c: number): void {
+  drawText(cx - Math.floor(textWidth(s, scale) / 2), y, s, scale, c);
+}
+// Greedy word wrap to a pixel width; returns the lines it set.
+function wrapText(s: string, scale: number, maxW: number): string[] {
+  const words = s.split(" ");
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    const next = cur === "" ? w : cur + " " + w;
+    if (textWidth(next, scale) <= maxW || cur === "") cur = next;
+    else {
+      lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur !== "") lines.push(cur);
+  return lines;
+}
+
+// ------------------------------------------------------------- PNG output
+const CRC_TABLE = ((): Uint32Array => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
 })();
-const crcTable = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); crcTable[n] = c >>> 0; }
-function crc32(buf) { let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-function chunk(type, data) { const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0); const td = Buffer.concat([Buffer.from(type, "ascii"), data]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td), 0); return Buffer.concat([len, td, crc]); }
-const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
-const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
-const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(path.join(outDir, "entry.png"), png);
-console.log("wrote entry.png", png.length, "bytes");
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const body = out.subarray(4, 8 + data.length);
+  dv.setUint32(8 + data.length, crc32(body));
+  return out;
+}
+function encodePng(): Uint8Array {
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, W);
+  dv.setUint32(4, H);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolour
+  const raw = new Uint8Array(H * (1 + W * 3));
+  // Pick, per row, the filter (none, sub, up) whose signed-byte sum is the
+  // smallest; the choice is a pure function of the pixels, so it is stable.
+  for (let y = 0; y < H; y++) {
+    const rowBase = y * W;
+    const rgbRow = new Uint8Array(W * 3);
+    for (let x = 0; x < W; x++) {
+      const rgb = RGB[px[rowBase + x]];
+      rgbRow[x * 3] = rgb[0];
+      rgbRow[x * 3 + 1] = rgb[1];
+      rgbRow[x * 3 + 2] = rgb[2];
+    }
+    let bestFilter = 0;
+    let bestData = rgbRow;
+    let bestScore = Infinity;
+    for (const f of [0, 1, 2]) {
+      const cand = new Uint8Array(W * 3);
+      let score = 0;
+      for (let i = 0; i < W * 3; i++) {
+        const left = i >= 3 ? rgbRow[i - 3] : 0;
+        const up = y > 0 ? raw[(y - 1) * (1 + W * 3) + 1 + i] : 0;
+        void up;
+        const upRaw = y > 0 ? (() => { const p = RGB[px[(y - 1) * W + Math.floor(i / 3)]]; return p[i % 3]; })() : 0;
+        let v = rgbRow[i];
+        if (f === 1) v = (v - left) & 0xff;
+        else if (f === 2) v = (v - upRaw) & 0xff;
+        cand[i] = v;
+        score += v < 128 ? v : 256 - v;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestFilter = f;
+        bestData = cand;
+      }
+    }
+    const off = y * (1 + W * 3);
+    raw[off] = bestFilter;
+    raw.set(bestData, off + 1);
+  }
+  const idat = deflateSync(raw, { level: 9 });
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const parts = [sig, chunk("IHDR", ihdr), chunk("IDAT", new Uint8Array(idat)), chunk("IEND", new Uint8Array(0))];
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------- scenes
+// Every scene is a layered little drawing: sky or ground, midground shapes,
+// figures and objects in front, then grain. Scenes draw inside their rect.
+function sceneHero(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  // Sky: deep navy upper, dithered lightening toward the horizon.
+  fillRect(x, y, w, h, NAVY);
+  dither(x, y + h * 0.3, w, h * 0.34, CREAM, 1);
+  dither(x, y + h * 0.45, w, h * 0.2, CREAM, 2);
+  hatch(x + 6, y + 6, w * 0.4, h * 0.2, CREAM, 7, false);
+  halftone(x, y, w, Math.floor(h * 0.62), CREAM, 0.07, 0.02, 7001); // printed-photo grain in the sky
+  speckle(x, y, w, h * 0.55, CREAM, 1500, 3001);
+  speckle(x, y, w, h * 0.55, RED, 130, 3002);
+  // Sun low over the strait, with a halo ring.
+  disc(x + w * 0.82, y + h * 0.3, 21, RED);
+  ring(x + w * 0.82, y + h * 0.3, 27, RED, 1);
+  ring(x + w * 0.82, y + h * 0.3, 33, CREAM, 1);
+  // Far headland of the Omani coast on the horizon.
+  poly([x + w * 0.62, y + h * 0.64, x + w * 0.78, y + h * 0.52, x + w * 0.9, y + h * 0.58, x + w, y + h * 0.55, x + w, y + h * 0.64], CREAM);
+  dither(x + w * 0.62, y + h * 0.55, w * 0.38, h * 0.09, NAVY, 2);
+  // Clouds drifting.
+  cloud(x + w * 0.16, y + h * 0.16, 34, CREAM, NAVY);
+  cloud(x + w * 0.52, y + h * 0.1, 24, CREAM, NAVY);
+  cloud(x + w * 0.68, y + h * 0.2, 18, CREAM, NAVY);
+  // The sea.
+  fillRect(x, y + h * 0.64, w, h * 0.36, CREAM);
+  dither(x, y + h * 0.64, w, h * 0.1, NAVY, 2);
+  waves(x + 4, y + h * 0.7, w - 8, 5, NAVY, 41);
+  waves(x + 4, y + h * 0.68, w - 8, 9, NAVY, 43);
+  halftone(x, Math.floor(y + h * 0.64), w, Math.floor(h * 0.36), NAVY, 0.06, 0.03, 7002); // grain in the water
+  // A full field of drawn wave linework across the sea, two scales of arc,
+  // each row offset by the seeded stream so no two rows repeat.
+  const wr = rng(7005);
+  for (let yy = y + h * 0.66; yy < y + h - 4; yy += 4) {
+    let xx = x - 10 + Math.floor(wr() * 12);
+    while (xx < x + w) {
+      const aw = 8 + Math.floor(wr() * 10);
+      line(xx, yy, xx + aw * 0.4, yy - 2, NAVY, 1);
+      line(xx + aw * 0.4, yy - 2, xx + aw, yy, NAVY, 1);
+      xx += aw + 3 + Math.floor(wr() * 6);
+    }
+  }
+  // Sun rays fanning out over the water.
+  for (let i = 0; i < 9; i++) {
+    const a = 0.35 + (i / 8) * 1.1;
+    line(x + w * 0.82, y + h * 0.3, x + w * 0.82 + Math.cos(a) * 120, y + h * 0.3 + Math.sin(a) * 120, RED, 1);
+  }
+  speckle(x, y + h * 0.64, w, h * 0.36, NAVY, 1800, 3003);
+  speckle(x, y + h * 0.64, w, h * 0.36, RED, 90, 3004);
+  // A second small craft and a buoy line on the water.
+  poly([x + w * 0.68, y + h * 0.8, x + w * 0.68 + 34, y + h * 0.8, x + w * 0.68 + 27, y + h * 0.8 + 7, x + w * 0.68 + 6, y + h * 0.8 + 7], NAVY);
+  fillRect(x + w * 0.68 + 12, y + h * 0.8 - 6, 10, 6, NAVY);
+  for (let i = 0; i < 5; i++) disc(x + w * 0.4 + i * 26, y + h * 0.9, 2, RED);
+  // The jet, nose low, trailing smoke: fuselage, wing, tail, canopy.
+  const jx = x + w * 0.3;
+  const jy = y + h * 0.34;
+  poly([jx - 95, jy + 6, jx - 30, jy - 8, jx + 62, jy - 16, jx + 108, jy - 6, jx + 62, jy + 8, jx - 30, jy + 14], CREAM);
+  poly([jx - 88, jy + 4, jx - 118, jy - 22, jx - 104, jy + 16], CREAM); // tail fin base
+  poly([jx - 100, jy - 2, jx - 126, jy - 30, jx - 112, jy + 4], CREAM);
+  poly([jx - 6, jy + 2, jx - 44, jy + 34, jx + 8, jy + 12], CREAM); // wing
+  poly([jx + 2, jy - 4, jx - 34, jy - 30, jx + 16, jy - 10], CREAM); // far wing
+  ellipse(jx + 58, jy - 12, 17, 6, NAVY); // canopy
+  dither(jx - 90, jy + 6, 190, 10, NAVY, 3); // shaded belly of the jet
+  line(jx + 20, jy - 13, jx + 96, jy - 7, NAVY, 1); // spine line
+  for (let i = 0; i < 4; i++) line(jx - 60 + i * 16, jy + 12, jx - 52 + i * 16, jy - 6, NAVY, 1); // panel ribs
+  line(jx - 118, jy - 6, jx - 160, jy - 26, RED, 3); // smoke trail
+  line(jx - 118, jy + 2, jx - 168, jy - 8, RED, 2);
+  line(jx - 120, jy - 12, jx - 150, jy - 44, NAVY, 2);
+  speckle(jx - 175, jy - 50, 60, 30, RED, 26, 7);
+  speckle(jx - 170, jy - 40, 55, 26, CREAM, 20, 8);
+  // Ejection seat and parachute above the water.
+  const ex = x + w * 0.56;
+  const ey = y + h * 0.44;
+  poly([ex - 26, ey, ex + 26, ey, ex + 16, ey - 13, ex - 16, ey - 13], RED); // canopy
+  line(ex - 24, ey, ex - 3, ey + 16, CREAM, 1);
+  line(ex + 24, ey, ex + 3, ey + 16, CREAM, 1);
+  line(ex, ey - 2, ex, ey + 14, CREAM, 1);
+  figure(ex, ey + 30, 9, NAVY, 1); // the pilot, arm up
+  ring(ex, ey + 34, 12, NAVY, 1); // splash rings where he will land
+  ring(ex, ey + 34, 19, NAVY, 1);
+  // The drone boat coming in fast, wake behind it.
+  const bx = x + w * 0.13;
+  const by = y + h * 0.82;
+  poly([bx, by, bx + 92, by, bx + 76, by + 13, bx + 12, by + 13], NAVY); // hull
+  fillRect(bx + 30, by - 11, 30, 11, NAVY); // cabin block
+  fillRect(bx + 36, by - 8, 8, 5, CREAM); // window
+  line(bx + 45, by - 11, bx + 45, by - 22, NAVY, 2); // mast
+  disc(bx + 45, by - 24, 2, RED); // beacon
+  line(bx - 4, by + 10, bx - 42, by + 16, NAVY, 2); // wake
+  line(bx + 2, by + 13, bx - 34, by + 22, NAVY, 1);
+  waves(bx - 40, by + 18, 130, 2, NAVY, 9);
+  // Rescue helicopter, larger, with a winch line going down.
+  const hx = x + w * 0.9;
+  const hy = y + h * 0.14;
+  ellipse(hx, hy, 20, 6, CREAM);
+  poly([hx - 18, hy - 2, hx - 38, hy - 8, hx - 38, hy + 2, hx - 18, hy + 2], CREAM);
+  line(hx - 34, hy - 12, hx - 34, hy + 2, CREAM, 2);
+  line(hx - 24, hy - 10, hx + 24, hy - 10, CREAM, 2); // rotor
+  line(hx - 24, hy - 13, hx + 24, hy - 13, NAVY, 1);
+  disc(hx + 8, hy - 1, 3, NAVY); // cockpit glass
+  line(hx + 2, hy + 6, hx + 2, hy + 34, CREAM, 1); // winch cable
+  disc(hx + 2, hy + 36, 2, RED);
+  // Birds and grain.
+  line(x + w * 0.06, y + h * 0.12, x + w * 0.09, y + h * 0.1, CREAM, 1);
+  line(x + w * 0.09, y + h * 0.1, x + w * 0.12, y + h * 0.12, CREAM, 1);
+  line(x + w * 0.11, y + h * 0.18, x + w * 0.135, y + h * 0.165, CREAM, 1);
+  line(x + w * 0.135, y + h * 0.165, x + w * 0.16, y + h * 0.18, CREAM, 1);
+  speckle(x, y, w, h * 0.5, CREAM, 60, 21);
+  clearClip();
+}
+
+function sceneUkraine(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Dam across the river at the foot of the panel.
+  fillRect(x, y + h - 12, w, 12, CREAM);
+  for (let i = 0; i < 7; i++) fillRect(x + 8 + i * 34, y + h - 12, 4, 12, NAVY);
+  waves(x + 2, y + h - 8, w - 4, 1, NAVY, 5);
+  // City skyline.
+  const base = y + h - 12;
+  const bw = [26, 18, 32, 22, 28, 16, 30, 20, 24];
+  let cx = x + 2;
+  for (let i = 0; i < bw.length && cx < x + w - 10; i++) {
+    const bh = 16 + ((i * 13) % 17);
+    fillRect(cx, base - bh, bw[i], bh, CREAM);
+    for (let wy = base - bh + 2; wy < base - 2; wy += 4)
+      for (let wx = cx + 2; wx < cx + bw[i] - 2; wx += 4)
+        if ((wx * 7 + wy * 3) % 5 !== 0) fillRect(wx, wy, 2, 2, NAVY);
+    line(cx, base - bh, cx + bw[i], base - bh, RED, 1); // roofline
+    cx += bw[i] + 5;
+  }
+  // Missile arcs coming down.
+  line(x + w * 0.08, y + 2, x + w * 0.34, y + h * 0.52, CREAM, 1);
+  line(x + w * 0.3, y + 1, x + w * 0.5, y + h * 0.44, CREAM, 1);
+  line(x + w * 0.62, y + 3, x + w * 0.78, y + h * 0.5, CREAM, 1);
+  // Burst over the dam and over a tower.
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    line(x + w * 0.5, y + h * 0.44, x + w * 0.5 + Math.cos(a) * 11, y + h * 0.44 + Math.sin(a) * 8, RED, 2);
+  }
+  disc(x + w * 0.5, y + h * 0.44, 4, RED);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    line(x + w * 0.2, y + h * 0.3, x + w * 0.2 + Math.cos(a) * 8, y + h * 0.3 + Math.sin(a) * 6, RED, 1);
+  }
+  disc(x + w * 0.86, y + h * 0.2, 6, RED);
+  disc(x + w * 0.86, y + h * 0.2, 3, CREAM);
+  speckle(x, y, w, h, CREAM, 150, 31);
+  speckle(x, y, w, h, RED, 30, 32);
+  // Searchlight beams sweeping the sky.
+  poly([x + 6, y + h - 14, x + 12, y + h - 14, x + w * 0.42, y + 1, x + w * 0.36, y + 1], CREAM);
+  dither(x + 4, y, w * 0.44, h - 14, NAVY, 3);
+  poly([x + w - 14, y + h - 14, x + w - 8, y + h - 14, x + w * 0.6, y + 2, x + w * 0.55, y + 2], CREAM);
+  dither(x + w * 0.54, y, w * 0.44, h - 14, NAVY, 3);
+  clearClip();
+}
+
+function sceneMine(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  disc(x + w * 0.85, y + 9, 6, RED);
+  // Mountains of Balochistan.
+  poly([x, y + h - 14, x + w * 0.22, y + 8, x + w * 0.44, y + h - 14], NAVY);
+  poly([x + w * 0.3, y + h - 14, x + w * 0.55, y + 4, x + w * 0.8, y + h - 14], NAVY);
+  dither(x + w * 0.36, y + 12, w * 0.3, h * 0.4, CREAM, 2);
+  hatch(x + w * 0.04, y + 14, w * 0.34, h * 0.5, CREAM, 5, true); // rock strata
+  hatch(x + w * 0.6, y + 10, w * 0.3, h * 0.44, CREAM, 5, false);
+  // Terraced benches cut into the nearer mountain.
+  for (let i = 0; i < 4; i++) line(x + w * 0.08 + i * 6, y + h - 20 - i * 7, x + w * 0.3 - i * 4, y + h - 20 - i * 7, CREAM, 1);
+  for (let i = 0; i < 3; i++) line(x + w * 0.42 + i * 5, y + h - 18 - i * 8, x + w * 0.66 - i * 3, y + h - 18 - i * 8, CREAM, 1);
+  speckle(x, y, w, h * 0.6, NAVY, 120, 3011);
+  speckle(x, y + h - 14, w, 12, RED, 16, 12);
+  fillRect(x, y + h - 14, w, 14, NAVY);
+  // Headframe: two legs, cross braces, wheel house.
+  const fx = x + w * 0.6;
+  line(fx, y + h - 14, fx + 12, y + 10, CREAM, 2);
+  line(fx + 30, y + h - 14, fx + 18, y + 10, CREAM, 2);
+  line(fx + 3, y + h - 26, fx + 27, y + h - 38, CREAM, 1);
+  line(fx + 3, y + h - 38, fx + 27, y + h - 26, CREAM, 1);
+  disc(fx + 15, y + 12, 5, CREAM);
+  disc(fx + 15, y + 12, 2, NAVY);
+  line(fx + 15, y + 17, fx + 15, y + h - 14, RED, 1); // cable
+  // Camp buildings and tents.
+  fillRect(x + 8, y + h - 24, 26, 10, CREAM);
+  tri(x + 6, y + h - 24, x + 36, y + h - 24, x + 21, y + h - 31, RED);
+  tri(x + 44, y + h - 14, x + 66, y + h - 14, x + 55, y + h - 24, CREAM);
+  tri(x + 70, y + h - 14, x + 90, y + h - 14, x + 80, y + h - 23, CREAM);
+  // A truck.
+  fillRect(x + w * 0.78, y + h - 20, 24, 8, CREAM);
+  fillRect(x + w * 0.78 + 24, y + h - 17, 7, 5, CREAM);
+  disc(x + w * 0.78 + 6, y + h - 11, 3, CREAM);
+  disc(x + w * 0.78 + 22, y + h - 11, 3, CREAM);
+  // Evacuee figures walking out.
+  figure(x + w * 0.42, y + h - 15, 6, CREAM, 0);
+  figure(x + w * 0.47, y + h - 15, 6, CREAM, 2);
+  figure(x + w * 0.52, y + h - 15, 5, CREAM, 0);
+  speckle(x, y + h - 14, w, 12, RED, 16, 12);
+  clearClip();
+}
+
+function sceneVillage(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  fillRect(x, y + h - 10, w, 10, NAVY);
+  // Huts with steep roofs.
+  for (const hx of [0.06, 0.3, 0.56, 0.8]) {
+    const bx = x + w * hx;
+    fillRect(bx, y + h - 24, 30, 14, NAVY);
+    tri(bx - 4, y + h - 24, bx + 34, y + h - 24, bx + 15, y + h - 38, RED);
+    for (let t = 0; t < 5; t++) line(bx - 1 + t * 7, y + h - 25, bx + 4 + t * 5, y + h - 36, NAVY, 1); // thatch strokes
+    fillRect(bx + 12, y + h - 18, 6, 8, CREAM);
+  }
+  // Smoke columns rising from two roofs.
+  for (const sx of [0.34, 0.84]) {
+    let cxp = x + w * sx;
+    for (let i = 0; i < 6; i++) {
+      ellipse(cxp, y + h - 40 - i * 2, 4 + i, 3 + i * 0.4, NAVY);
+      cxp += 2;
+    }
+  }
+  dither(x + w * 0.3, y + 2, w * 0.6, 14, NAVY, 2);
+  // Trees.
+  for (const tx of [0.18, 0.68]) {
+    line(x + w * tx, y + h - 10, x + w * tx, y + h - 24, NAVY, 2);
+    disc(x + w * tx, y + h - 29, 7, NAVY);
+    disc(x + w * tx - 6, y + h - 25, 5, NAVY);
+    disc(x + w * tx + 6, y + h - 25, 5, NAVY);
+  }
+  // Figures hurrying along the ground line.
+  figure(x + w * 0.45, y + h - 11, 6, NAVY, 2);
+  figure(x + w * 0.5, y + h - 11, 5, NAVY, 0);
+  figure(x + w * 0.94, y + h - 11, 6, NAVY, 1);
+  speckle(x, y + h - 10, w, 9, CREAM, 18, 17);
+  speckle(x, y, w, h * 0.7, NAVY, 110, 3013);
+  speckle(x, y, w, h * 0.7, RED, 22, 3014);
+  // Grass tufts and a path through the village.
+  for (let i = 0; i < 12; i++) {
+    const gx = x + 6 + i * 20;
+    line(gx, y + h - 10, gx - 2, y + h - 15, NAVY, 1);
+    line(gx, y + h - 10, gx + 2, y + h - 16, NAVY, 1);
+  }
+  poly([x + w * 0.4, y + h, x + w * 0.52, y + h - 12, x + w * 0.58, y + h], RED);
+  clearClip();
+}
+
+function sceneTunnel(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Rock face with hatch shading.
+  hatch(x, y, w, h, CREAM, 9, false);
+  fillRect(x, y + h - 8, w, 8, NAVY);
+  // Tunnel mouth: layered arches.
+  for (let r = 0; r < 4; r++) {
+    const inset = r * 4;
+    for (let i = 0; i <= 40; i++) {
+      const a = Math.PI + (i / 40) * Math.PI;
+      const cxp = x + w / 2 + Math.cos(a) * (w * 0.32 - inset);
+      const cyp = y + h - 8 + Math.sin(a) * (h * 0.78 - inset);
+      disc(cxp, cyp, 2, CREAM);
+    }
+  }
+  fillRect(x + w * 0.18, y + h - 8, w * 0.64, 2, CREAM);
+  // Road markings.
+  for (let i = 0; i < 5; i++) fillRect(x + w * 0.24 + i * 26, y + h - 5, 12, 1, CREAM);
+  // Truck inside the mouth, trailer alight.
+  fillRect(x + w * 0.3, y + h - 22, 30, 12, CREAM);
+  fillRect(x + w * 0.3 + 30, y + h - 19, 10, 9, CREAM);
+  disc(x + w * 0.3 + 7, y + h - 9, 3, CREAM);
+  disc(x + w * 0.3 + 32, y + h - 9, 3, CREAM);
+  // Bus behind it.
+  fillRect(x + w * 0.58, y + h - 24, 34, 14, CREAM);
+  for (let i = 0; i < 4; i++) fillRect(x + w * 0.58 + 4 + i * 8, y + h - 21, 5, 5, NAVY);
+  disc(x + w * 0.58 + 7, y + h - 9, 3, CREAM);
+  disc(x + w * 0.58 + 27, y + h - 9, 3, CREAM);
+  // Flames over the trailer.
+  for (let i = 0; i < 7; i++) {
+    const fx = x + w * 0.3 + 3 + i * 4;
+    tri(fx, y + h - 22, fx + 4, y + h - 22, fx + 2, y + h - 30 - (i % 3) * 3, RED);
+  }
+  disc(x + w * 0.3 + 14, y + h - 24, 4, RED);
+  // Smoke drifting out of the arch.
+  ellipse(x + w * 0.36, y + 8, 16, 5, CREAM);
+  ellipse(x + w * 0.44, y + 5, 11, 4, CREAM);
+  dither(x + w * 0.28, y + 2, w * 0.3, 10, NAVY, 3);
+  clearClip();
+}
+
+function sceneGaza(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Floodwater at the foot of the camp.
+  fillRect(x, y + h - 13, w, 13, CREAM);
+  waves(x + 2, y + h - 10, w - 4, 2, NAVY, 23);
+  // Rows of tents, near row larger.
+  for (let i = 0; i < 6; i++) {
+    const tx = x + 6 + i * 40;
+    tri(tx, y + h - 13, tx + 30, y + h - 13, tx + 15, y + h - 27, CREAM);
+    line(tx + 15, y + h - 27, tx + 15, y + h - 13, NAVY, 1);
+    line(tx + 4, y + h - 17, tx + 26, y + h - 17, NAVY, 1); // guy ropes and seams
+    line(tx + 8, y + h - 21, tx + 22, y + h - 21, NAVY, 1);
+    tri(tx + 11, y + h - 13, tx + 19, y + h - 13, tx + 15, y + h - 19, NAVY);
+  }
+  for (let i = 0; i < 8; i++) {
+    const tx = x + 2 + i * 31;
+    tri(tx, y + h - 30, tx + 22, y + h - 30, tx + 11, y + h - 39, CREAM);
+    dither(tx, y + h - 39, 22, 9, RED, 1);
+  }
+  // Rain: dense diagonal streaks.
+  const r = rng(97);
+  for (let i = 0; i < 200; i++) {
+    const rx = x + r() * w;
+    const ry = y + r() * (h - 16);
+    line(rx, ry, rx - 3, ry + 6, CREAM, 1);
+  }
+  speckle(x, y, w, h, CREAM, 130, 3015);
+  // A figure bailing water with a bucket.
+  figure(x + w * 0.52, y + h - 14, 7, RED, 2);
+  fillRect(x + w * 0.52 + 7, y + h - 20, 5, 4, RED);
+  // Puddle shine.
+  ellipse(x + w * 0.2, y + h - 6, 16, 2, NAVY);
+  ellipse(x + w * 0.78, y + h - 7, 20, 2, NAVY);
+  clearClip();
+}
+
+function scenePort(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  // Sea and pier.
+  fillRect(x, y + h - 14, w, 14, NAVY);
+  waves(x + 2, y + h - 10, w - 4, 2, CREAM, 55);
+  fillRect(x, y + h - 18, w * 0.72, 4, NAVY);
+  for (let i = 0; i < 6; i++) fillRect(x + 8 + i * 28, y + h - 14, 3, 6, NAVY);
+  // Container crane, picked out in red.
+  const cx = x + w * 0.2;
+  line(cx, y + h - 18, cx, y + 8, RED, 3);
+  line(cx + 44, y + h - 18, cx + 44, y + 8, RED, 3);
+  line(cx - 4, y + 8, cx + 74, y + 8, RED, 3);
+  line(cx + 8, y + h - 18, cx + 40, y + 10, RED, 1);
+  line(cx + 36, y + h - 18, cx + 6, y + 10, RED, 1);
+  line(cx + 52, y + 8, cx + 52, y + 20, NAVY, 1);
+  fillRect(cx + 46, y + 20, 12, 8, RED); // hanging container
+  // Stacked containers on the pier.
+  fillRect(x + 4, y + h - 26, 22, 8, RED);
+  fillRect(x + 28, y + h - 26, 22, 8, NAVY);
+  fillRect(x + 15, y + h - 34, 22, 8, NAVY);
+  // Ship at anchor.
+  poly([x + w * 0.76, y + h - 16, x + w * 0.97, y + h - 16, x + w * 0.93, y + h - 9, x + w * 0.79, y + h - 9], NAVY);
+  fillRect(x + w * 0.82, y + h - 23, 12, 7, NAVY);
+  // Missile arc overhead with a burst at its end.
+  line(x + w * 0.98, y + 3, x + w * 0.6, y + 12, RED, 1);
+  line(x + w * 0.6, y + 12, x + w * 0.42, y + h - 20, RED, 1);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    line(x + w * 0.42, y + h - 20, x + w * 0.42 + Math.cos(a) * 7, y + h - 20 + Math.sin(a) * 5, RED, 1);
+  }
+  disc(x + w * 0.05, y + 8, 5, RED); // sun
+  speckle(x, y, w, 16, NAVY, 14, 61);
+  speckle(x, y, w, h, NAVY, 120, 3016);
+  cloud(x + w * 0.62, y + 8, 13, NAVY, CREAM);
+  cloud(x + w * 0.86, y + 5, 9, NAVY, CREAM);
+  clearClip();
+}
+
+function sceneTanker(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  cloud(x + w * 0.16, y + 9, 16, CREAM, NAVY);
+  // The tanker: long hull, deck houses, manifold.
+  poly([x + 8, y + h - 20, x + w - 16, y + h - 20, x + w - 30, y + h - 9, x + 20, y + h - 9], CREAM);
+  fillRect(x + 14, y + h - 26, w - 60, 6, CREAM); // deck
+  for (let i = 0; i < 12; i++) line(x + 20 + i * 15, y + h - 26, x + 20 + i * 15, y + h - 20, NAVY, 1); // deck seams
+  for (let i = 0; i < 16; i++) setPx(x + 18 + i * 13, y + h - 13, NAVY); // hull rivet line
+  fillRect(x + w - 52, y + h - 36, 16, 10, CREAM); // stern castle
+  fillRect(x + w - 49, y + h - 33, 3, 3, NAVY);
+  fillRect(x + w - 44, y + h - 33, 3, 3, NAVY);
+  line(x + w * 0.4, y + h - 26, x + w * 0.4, y + h - 33, CREAM, 2); // mast
+  for (let i = 0; i < 5; i++) disc(x + 30 + i * 38, y + h - 17, 2, NAVY); // portholes
+  // Fire amidships and its smoke.
+  for (let i = 0; i < 5; i++) {
+    const fx = x + w * 0.44 + i * 4;
+    tri(fx, y + h - 26, fx + 4, y + h - 26, fx + 2, y + h - 34 - (i % 2) * 3, RED);
+  }
+  ellipse(x + w * 0.48, y + 7, 15, 4, CREAM);
+  ellipse(x + w * 0.55, y + 4, 10, 3, CREAM);
+  dither(x + w * 0.4, y + 1, w * 0.24, 9, RED, 2);
+  // Fireboat spraying arcs of water.
+  poly([x + 6, y + h - 8, x + 34, y + h - 8, x + 29, y + h - 3, x + 10, y + h - 3], CREAM);
+  fillRect(x + 15, y + h - 12, 9, 4, CREAM);
+  line(x + 24, y + h - 10, x + w * 0.4, y + h - 30, CREAM, 1);
+  line(x + 24, y + h - 9, x + w * 0.44, y + h - 27, CREAM, 1);
+  // Sea.
+  fillRect(x, y + h - 3, w, 3, CREAM);
+  waves(x + 2, y + h - 6, w - 4, 1, CREAM, 71);
+  speckle(x, y, w, h, CREAM, 150, 3017);
+  speckle(x, y + h - 14, w, 12, CREAM, 90, 3018);
+  // Gulls over the ship.
+  line(x + w * 0.2, y + 6, x + w * 0.23, y + 4, CREAM, 1);
+  line(x + w * 0.23, y + 4, x + w * 0.26, y + 6, CREAM, 1);
+  line(x + w * 0.3, y + 10, x + w * 0.325, y + 8, CREAM, 1);
+  line(x + w * 0.325, y + 8, x + w * 0.35, y + 10, CREAM, 1);
+  clearClip();
+}
+
+function sceneClinic(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  fillRect(x, y + h - 9, w, 9, NAVY);
+  // Clinic building with a bold cross.
+  fillRect(x + w * 0.3, y + 10, w * 0.4, h - 19, NAVY);
+  for (let i = 0; i < 5; i++) line(x + w * 0.3, y + 15 + i * 6, x + w * 0.7, y + 15 + i * 6, CREAM, 1); // wall courses
+  tri(x + w * 0.27, y + 10, x + w * 0.73, y + 10, x + w * 0.5, y + 2, RED);
+  fillRect(x + w * 0.5 - 2, y + 16, 4, 14, CREAM);
+  fillRect(x + w * 0.5 - 7, y + 21, 14, 4, CREAM);
+  fillRect(x + w * 0.36, y + h - 22, 7, 7, CREAM);
+  fillRect(x + w * 0.6, y + h - 22, 7, 7, CREAM);
+  fillRect(x + w * 0.47, y + h - 18, 8, 9, CREAM); // door
+  // Virus discs with spikes, kept at the edges.
+  for (const [vx, vy, vr] of [[0.1, 0.3, 8], [0.88, 0.26, 10], [0.16, 0.72, 6]] as Array<[number, number, number]>) {
+    const cx = x + w * vx;
+    const cy = y + h * vy;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      line(cx, cy, cx + Math.cos(a) * (vr + 3), cy + Math.sin(a) * (vr + 3), RED, 1);
+      disc(cx + Math.cos(a) * (vr + 3), cy + Math.sin(a) * (vr + 3), 1, RED);
+    }
+    disc(cx, cy, vr, RED);
+    disc(cx - 2, cy - 2, 2, CREAM);
+    disc(cx + 3, cy + 2, 1, CREAM);
+  }
+  // Two suited medics walking to the door.
+  figure(x + w * 0.38, y + h - 10, 7, NAVY, 2);
+  disc(x + w * 0.38, y + h - 10 - 13, 3, CREAM);
+  figure(x + w * 0.63, y + h - 10, 7, NAVY, 0);
+  disc(x + w * 0.63, y + h - 10 - 13, 3, CREAM);
+  speckle(x, y + h - 9, w, 8, CREAM, 14, 83);
+  speckle(x, y, w, h, NAVY, 90, 3019);
+  speckle(x, y, w, h, RED, 16, 3020);
+  // A stretcher being carried in, and a queued patient.
+  line(x + 6, y + h - 16, x + 26, y + h - 16, RED, 2);
+  disc(x + 12, y + h - 18, 2, NAVY);
+  figure(x + 4, y + h - 10, 6, NAVY, 2);
+  figure(x + 28, y + h - 10, 6, NAVY, 0);
+  figure(x + w - 14, y + h - 10, 6, NAVY, 1);
+  clearClip();
+}
+
+function sceneAsteroid(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  speckle(x, y, w, h, CREAM, 320, 101); // starfield
+  speckle(x, y, w, h, RED, 24, 3021);
+  disc(x + w * 0.9, y + 8, 2, CREAM);
+  disc(x + w * 0.06, y + h - 8, 2, CREAM);
+  // The asteroid: a lumpy, cratered rock, lit from one side.
+  const ax = x + w * 0.34;
+  const ay = y + h * 0.62;
+  poly([ax - 52, ay + 8, ax - 44, ay - 14, ax - 18, ay - 22, ax + 12, ay - 24, ax + 38, ay - 14, ax + 50, ay + 4, ax + 34, ay + 16, ax + 2, ay + 20, ax - 30, ay + 17], CREAM);
+  dither(ax - 52, ay - 6, 104, 26, NAVY, 2);
+  disc(ax - 20, ay - 6, 6, NAVY);
+  disc(ax - 20, ay - 6, 3, CREAM);
+  disc(ax + 16, ay + 4, 5, NAVY);
+  disc(ax + 30, ay - 10, 3, NAVY);
+  disc(ax - 36, ay + 8, 3, NAVY);
+  disc(ax - 8, ay + 12, 4, NAVY);
+  disc(ax + 40, ay + 8, 3, NAVY);
+  disc(ax - 30, ay - 14, 2, NAVY);
+  speckle(ax - 50, ay - 22, 100, 42, NAVY, 90, 103);
+  // Contour rings etched around the big crater.
+  ring(ax - 20, ay - 6, 9, NAVY, 1);
+  ring(ax - 20, ay - 6, 12, NAVY, 1);
+  // The probe above it: body, dish, two panel wings, sampling arm.
+  const sx = x + w * 0.62;
+  const sy = y + h * 0.3;
+  fillRect(sx - 10, sy - 7, 20, 14, CREAM);
+  fillRect(sx - 7, sy - 4, 5, 5, NAVY);
+  disc(sx + 14, sy - 8, 6, CREAM); // dish
+  line(sx + 8, sy - 4, sx + 12, sy - 6, CREAM, 1);
+  fillRect(sx - 34, sy - 5, 20, 10, RED); // panel wing
+  fillRect(sx + 14 + 6, sy - 5, 0, 0, RED);
+  fillRect(sx + 16, sy - 5, 20, 10, RED);
+  for (let i = 0; i < 3; i++) {
+    line(sx - 34 + i * 7, sy - 5, sx - 34 + i * 7, sy + 5, NAVY, 1);
+    line(sx + 16 + i * 7, sy - 5, sx + 16 + i * 7, sy + 5, NAVY, 1);
+  }
+  line(sx - 4, sy + 7, ax + 24, ay - 18, CREAM, 1); // sampling arm reaching down
+  line(sx - 1, sy + 7, ax + 28, ay - 17, CREAM, 1);
+  // Dust puff where the sampler touches.
+  disc(ax + 26, ay - 18, 3, CREAM);
+  disc(ax + 21, ay - 15, 2, CREAM);
+  disc(ax + 31, ay - 14, 2, CREAM);
+  speckle(ax + 14, ay - 26, 26, 12, CREAM, 12, 107);
+  // Earth, a small disc far away.
+  disc(x + w * 0.93, y + h - 10, 4, CREAM);
+  disc(x + w * 0.92, y + h - 11, 1, NAVY);
+  clearClip();
+}
+
+function sceneVote(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  disc(x + w * 0.08, y + 9, 6, RED);
+  fillRect(x, y + h - 10, w, 10, NAVY);
+  // The big voting drum on its stand.
+  const dx = x + w * 0.34;
+  fillRect(dx - 20, y + 12, 40, 26, NAVY);
+  for (let i = 0; i < 6; i++) line(dx - 16 + i * 6, y + 14, dx - 16 + i * 6, y + 36, CREAM, 1); // drum slats
+  ellipse(dx, y + 12, 20, 5, NAVY);
+  ellipse(dx, y + 12, 13, 3, CREAM); // drum mouth
+  fillRect(dx - 3, y + 6, 6, 6, RED); // a marble dropping in
+  disc(dx, y + 4, 3, RED);
+  line(dx - 14, y + 38, dx - 18, y + h - 10, NAVY, 3); // legs
+  line(dx + 14, y + 38, dx + 18, y + h - 10, NAVY, 3);
+  line(dx - 17, y + h - 22, dx + 17, y + h - 22, NAVY, 2);
+  // Candidate portrait card pinned on the drum.
+  fillRect(dx - 8, y + 20, 16, 12, CREAM);
+  disc(dx, y + 24, 3, NAVY);
+  fillRect(dx - 5, y + 28, 10, 3, NAVY);
+  // Queue of voters.
+  figure(x + w * 0.62, y + h - 11, 8, NAVY, 1);
+  figure(x + w * 0.72, y + h - 11, 8, NAVY, 0);
+  figure(x + w * 0.82, y + h - 11, 8, RED, 0);
+  figure(x + w * 0.92, y + h - 11, 8, NAVY, 2);
+  // Counting tray with marbles spilled across it.
+  fillRect(x + 6, y + h - 20, 44, 8, NAVY);
+  const r = rng(113);
+  for (let i = 0; i < 16; i++) disc(x + 9 + r() * 38, y + h - 19 + r() * 6, 2, i % 3 === 0 ? RED : CREAM);
+  // A tree for shade.
+  line(x + w * 0.52, y + h - 10, x + w * 0.52, y + h - 26, NAVY, 2);
+  disc(x + w * 0.52, y + h - 31, 8, NAVY);
+  disc(x + w * 0.46, y + h - 27, 5, NAVY);
+  disc(x + w * 0.58, y + h - 27, 5, NAVY);
+  disc(x + w * 0.52, y + h - 31, 8, NAVY);
+  speckle(x, y, w, h * 0.6, NAVY, 90, 3022);
+  // Bunting strung over the polling place.
+  line(x + 4, y + 4, x + w - 4, y + 4, NAVY, 1);
+  for (let i = 0; i < 10; i++) tri(x + 8 + i * 23, y + 4, x + 16 + i * 23, y + 4, x + 12 + i * 23, y + 10, i % 2 === 0 ? RED : NAVY);
+  clearClip();
+}
+
+function scenePodium(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Doha skyline behind: towers of varied heights.
+  const base = y + h;
+  const towers: Array<[number, number, number]> = [[0.02, 14, 30], [0.14, 10, 40], [0.26, 16, 24], [0.72, 12, 36], [0.84, 18, 26], [0.94, 9, 44]];
+  for (const [tx, tw, th] of towers) {
+    fillRect(x + w * tx, base - th, w * tw / 10, th, CREAM);
+    for (let wy = base - th + 3; wy < base - 3; wy += 5)
+      for (let wx = x + w * tx + 2; wx < x + w * tx + w * tw / 10 - 2; wx += 4)
+        if ((wx + wy) % 2 === 0) setPx(wx, wy, NAVY);
+  }
+  tri(x + w * 0.19, base - 44, x + w * 0.24, base - 44, x + w * 0.215, base - 50, CREAM); // spire
+  // The speaker at the lectern, centre stage.
+  const cx = x + w * 0.5;
+  figure(cx, y + h - 16, 11, CREAM, 2);
+  poly([cx - 13, y + h, cx + 13, y + h, cx + 9, y + h - 16, cx - 9, y + h - 16], CREAM); // lectern
+  fillRect(cx - 11, y + h - 17, 22, 2, RED);
+  line(cx + 8, y + h - 30, cx + 16, y + h - 34, CREAM, 1); // microphone
+  disc(cx + 17, y + h - 35, 2, RED);
+  // Sound arcs carrying the speech outward.
+  for (const rr of [10, 16, 22]) {
+    for (let i = 0; i <= 12; i++) {
+      const a = -0.7 + (i / 12) * 1.4;
+      setPx(cx + 20 + Math.cos(a) * rr, y + h - 32 + Math.sin(a) * rr, CREAM);
+      setPx(cx - 20 - Math.cos(a) * rr, y + h - 32 + Math.sin(a) * rr, CREAM);
+    }
+  }
+  // Audience heads along the bottom.
+  for (let i = 0; i < 9; i++) disc(x + 14 + i * 27, y + h - 2, 5, CREAM);
+  speckle(x, y, w, 12, CREAM, 16, 127);
+  clearClip();
+}
+
+function sceneAgency(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  // Federal building: pediment, columns, steps.
+  tri(x + w * 0.2, y + 8, x + w * 0.8, y + 8, x + w * 0.5, y + 1, NAVY);
+  // Wing blocks with window grids on both sides.
+  for (const wx0 of [x + 4, x + w - 34]) {
+    fillRect(wx0, y + 14, 30, h - 26, NAVY);
+    for (let gy = 0; gy < 4; gy++)
+      for (let gx = 0; gx < 3; gx++)
+        fillRect(wx0 + 4 + gx * 9, y + 18 + gy * 6, 5, 3, CREAM);
+  }
+  fillRect(x + w * 0.2, y + 9, w * 0.6, 3, NAVY);
+  for (let i = 0; i < 5; i++) fillRect(x + w * 0.24 + i * (w * 0.11), y + 13, 5, h - 26, NAVY);
+  fillRect(x + w * 0.18, y + h - 13, w * 0.64, 3, NAVY);
+  fillRect(x + w * 0.15, y + h - 9, w * 0.7, 3, NAVY);
+  fillRect(x + w * 0.12, y + h - 5, w * 0.76, 3, NAVY);
+  // Shield badge at the centre.
+  const sx = x + w * 0.5;
+  const sy = y + h * 0.48;
+  poly([sx - 9, sy - 10, sx + 9, sy - 10, sx + 9, sy + 2, sx, sy + 12, sx - 9, sy + 2], RED);
+  disc(sx, sy - 3, 3, CREAM);
+  fillRect(sx - 1, sy + 1, 2, 5, CREAM);
+  // Circuit traces running off the shield, with node dots.
+  line(sx - 9, sy, x + 12, sy, NAVY, 1);
+  line(x + 12, sy, x + 12, y + 8, NAVY, 1);
+  disc(x + 12, y + 8, 2, NAVY);
+  line(sx + 9, sy + 4, x + w - 12, sy + 4, NAVY, 1);
+  line(x + w - 12, sy + 4, x + w - 12, y + h - 16, NAVY, 1);
+  disc(x + w - 12, y + h - 16, 2, NAVY);
+  line(sx - 6, sy + 10, x + w * 0.3, y + h - 14, NAVY, 1);
+  disc(x + w * 0.3, y + h - 14, 2, RED);
+  // Falling binary ticks at the edges.
+  const r = rng(131);
+  for (let i = 0; i < 80; i++) {
+    const bx = x + 4 + r() * (w - 8);
+    const by = y + 2 + r() * (h - 6);
+    if (Math.abs(bx - sx) > 16) setPx(bx, by, r() > 0.5 ? NAVY : RED);
+  }
+  speckle(x, y, w, h, NAVY, 60, 3023);
+  clearClip();
+}
+
+function sceneRace(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Grandstand with crowd speckle and a roof line.
+  fillRect(x, y, w, 16, CREAM);
+  speckle(x + 2, y + 2, w - 4, 12, NAVY, 260, 137);
+  speckle(x + 2, y + 2, w - 4, 12, RED, 60, 139);
+  fillRect(x, y + 16, w, 2, RED);
+  // Floodlight pylons.
+  for (const fx of [0.06, 0.94]) {
+    line(x + w * fx, y + h, x + w * fx, y + 20, CREAM, 2);
+    for (let i = 0; i < 3; i++) disc(x + w * fx - 4 + i * 4, y + 19, 2, CREAM);
+  }
+  // Track.
+  fillRect(x, y + h - 12, w, 12, CREAM);
+  for (let i = 0; i < 8; i++) fillRect(x + 6 + i * 30, y + h - 7, 14, 1, NAVY);
+  for (let i = 0; i < 16; i++) fillRect(x + 2 + i * 15, y + h - 12, 7, 2, i % 2 === 0 ? RED : NAVY); // kerb stones
+  // The car: low body, wing, airbox, two wheels, halo hint.
+  const cx = x + w * 0.5;
+  const cy = y + h - 12;
+  poly([cx - 62, cy - 6, cx - 30, cy - 10, cx - 8, cy - 17, cx + 26, cy - 16, cx + 52, cy - 9, cx + 64, cy - 6, cx + 64, cy - 2, cx - 62, cy - 2], RED);
+  fillRect(cx - 66, cy - 14, 4, 10, RED); // rear wing
+  fillRect(cx - 70, cy - 15, 12, 2, RED);
+  fillRect(cx + 58, cy - 8, 10, 3, RED); // front wing
+  tri(cx - 2, cy - 17, cx + 10, cy - 17, cx + 4, cy - 24, RED); // airbox fin
+  disc(cx - 40, cy - 3, 7, NAVY);
+  disc(cx - 40, cy - 3, 3, CREAM);
+  disc(cx + 42, cy - 3, 7, NAVY);
+  disc(cx + 42, cy - 3, 3, CREAM);
+  disc(cx + 6, cy - 15, 3, NAVY); // driver helmet
+  // Speed streaks behind.
+  line(cx - 70, cy - 12, cx - 92, cy - 12, CREAM, 1);
+  line(cx - 68, cy - 7, cx - 96, cy - 7, CREAM, 1);
+  line(cx - 70, cy - 17, cx - 86, cy - 17, CREAM, 1);
+  clearClip();
+}
+
+function sceneFootball(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Stadium bowl: arc of crowd over the pitch.
+  ellipse(x + w / 2, y + h + 6, w * 0.62, h * 0.95, CREAM);
+  speckle(x + 4, y + 2, w - 8, 16, NAVY, 240, 149);
+  speckle(x + 4, y + 2, w - 8, 16, RED, 50, 151);
+  fillRect(x, y + 18, w, 2, NAVY);
+  // Pitch with stripes and markings.
+  fillRect(x, y + 20, w, h - 20, NAVY);
+  for (let i = 0; i < 4; i++) dither(x + i * (w / 4), y + 20, w / 4, h - 20, CREAM, 1);
+  line(x + w / 2, y + 20, x + w / 2, y + h, CREAM, 1);
+  ring(x + w / 2, y + h - 12, 8, CREAM, 1);
+  fillRect(x, y + 26, 16, h - 34, CREAM);
+  fillRect(x + 2, y + 28, 12, h - 38, NAVY);
+  // Goal at the right with net hatching.
+  fillRect(x + w - 18, y + 24, 14, h - 30, CREAM);
+  hatch(x + w - 18, y + 24, 14, h - 30, NAVY, 4, false);
+  fillRect(x + w - 18, y + 24, 2, h - 30, CREAM);
+  // Players: a striker mid-kick, a keeper diving, one more runner.
+  figure(x + w * 0.4, y + h - 4, 8, CREAM, 2);
+  line(x + w * 0.4 + 5, y + h - 12, x + w * 0.4 + 11, y + h - 8, CREAM, 2); // kicking leg
+  figure(x + w * 0.62, y + h - 4, 8, RED, 0);
+  line(x + w - 22, y + 30, x + w - 30, y + 38, RED, 2); // diving keeper arm
+  disc(x + w - 26, y + 28, 3, RED);
+  // The ball, mid-flight toward the top corner.
+  disc(x + w * 0.78, y + 26, 4, CREAM);
+  disc(x + w * 0.78 - 1, y + 25, 1, NAVY);
+  line(x + w * 0.68, y + 32, x + w * 0.75, y + 28, CREAM, 1);
+  clearClip();
+}
+
+function sceneStage(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, NAVY);
+  // Spotlight beams from the top corners, dithered.
+  poly([x + 8, y, x + 30, y, x + w * 0.46, y + h - 12, x + w * 0.3, y + h - 12], CREAM);
+  dither(x + 8, y, w * 0.5, h - 12, NAVY, 3);
+  poly([x + w - 30, y, x + w - 8, y, x + w * 0.7, y + h - 12, x + w * 0.54, y + h - 12], CREAM);
+  dither(x + w * 0.5, y, w * 0.5, h - 12, NAVY, 3);
+  fillRect(x, y + h - 12, w, 12, CREAM); // stage floor
+  for (let i = 0; i < 7; i++) fillRect(x + 8 + i * 34, y + h - 12, 2, 12, NAVY); // boards
+  // Grand piano silhouette at the left.
+  poly([x + 14, y + h - 24, x + 52, y + h - 24, x + 52, y + h - 18, x + 26, y + h - 18, x + 14, y + h - 20], CREAM);
+  line(x + 18, y + h - 18, x + 18, y + h - 12, CREAM, 2);
+  line(x + 46, y + h - 18, x + 46, y + h - 12, CREAM, 2);
+  figure(x + 58, y + h - 13, 6, CREAM, 0); // pianist
+  // The singer: gown, raised arm, microphone stand.
+  const sx = x + w * 0.56;
+  tri(sx - 11, y + h - 12, sx + 11, y + h - 12, sx, y + h - 34, RED); // gown
+  disc(sx, y + h - 39, 4, RED); // head
+  line(sx + 2, y + h - 33, sx + 13, y + h - 40, RED, 2); // raised arm
+  line(sx - 12, y + h - 12, sx - 16, y + h - 36, CREAM, 1); // mic stand
+  disc(sx - 16, y + h - 38, 2, CREAM);
+  // Music notes drifting up.
+  for (const [nx, ny] of [[0.72, 0.3], [0.8, 0.18], [0.3, 0.22]] as Array<[number, number]>) {
+    disc(x + w * nx, y + h * ny + 6, 3, CREAM);
+    line(x + w * nx + 3, y + h * ny + 6, x + w * nx + 3, y + h * ny - 4, CREAM, 1);
+    line(x + w * nx + 3, y + h * ny - 4, x + w * nx + 7, y + h * ny - 2, CREAM, 1);
+  }
+  // Audience heads.
+  for (let i = 0; i < 8; i++) disc(x + 16 + i * 29, y + h - 1, 4, NAVY);
+  speckle(x, y, w, 10, CREAM, 12, 157);
+  // Curtains at both sides, with fold lines.
+  fillRect(x, y, 10, h - 12, RED);
+  fillRect(x + w - 10, y, 10, h - 12, RED);
+  for (let i = 0; i < 4; i++) {
+    line(x + 2 + i * 2, y, x + 2 + i * 2, y + h - 12, NAVY, 1);
+    line(x + w - 3 - i * 2, y, x + w - 3 - i * 2, y + h - 12, NAVY, 1);
+  }
+  speckle(x + 12, y, w - 24, h - 14, CREAM, 90, 3024);
+  clearClip();
+}
+
+function sceneRecount(x: number, y: number, w: number, h: number): void {
+  setClip(x, y, w, h);
+  fillRect(x, y, w, h, CREAM);
+  // Green hills at the back (drawn in navy tones of the palette).
+  poly([x, y + h - 16, x + w * 0.3, y + h - 30, x + w * 0.55, y + h - 16], NAVY);
+  poly([x + w * 0.45, y + h - 16, x + w * 0.75, y + h - 32, x + w, y + h - 16], NAVY);
+  dither(x, y + h - 32, w, 16, CREAM, 1);
+  // Contour lines following the hill shapes.
+  for (let i = 0; i < 3; i++) {
+    line(x + 8 + i * 8, y + h - 18 - i * 2, x + w * 0.3, y + h - 27 - i * 2, CREAM, 1);
+    line(x + w * 0.52 + i * 6, y + h - 18 - i * 2, x + w * 0.75, y + h - 29 - i * 2, CREAM, 1);
+  }
+  fillRect(x, y + h - 16, w, 16, NAVY);
+  // The Beehive: stacked tapering rings, alternating inks.
+  const bx = x + w * 0.3;
+  for (let i = 0; i < 5; i++) {
+    const rw = 34 - i * 5;
+    fillRect(bx - rw / 2, y + h - 16 - (i + 1) * 6, rw, 5, i % 2 === 0 ? CREAM : RED);
+  }
+  tri(bx - 8, y + h - 46, bx + 8, y + h - 46, bx, y + h - 52, CREAM);
+  line(bx, y + h - 52, bx, y + h - 56, RED, 1);
+  disc(bx, y + h - 57, 2, RED); // flag
+  // Ballot box in front, papers going in.
+  fillRect(x + w * 0.58, y + h - 30, 44, 22, RED);
+  fillRect(x + w * 0.58 + 6, y + h - 32, 32, 3, NAVY); // slot lid
+  fillRect(x + w * 0.58 + 19, y + h - 38, 7, 7, CREAM); // paper entering
+  line(x + w * 0.58 + 20, y + h - 37, x + w * 0.58 + 25, y + h - 37, NAVY, 1);
+  // The big confirming tick.
+  line(x + w * 0.82, y + 14, x + w * 0.88, y + 22, RED, 3);
+  line(x + w * 0.88, y + 22, x + w * 0.97, y + 6, RED, 3);
+  // Officials recounting at a table.
+  fillRect(x + 8, y + h - 22, 40, 3, CREAM);
+  figure(x + 16, y + h - 17, 6, CREAM, 2);
+  figure(x + 40, y + h - 17, 6, CREAM, 0);
+  fillRect(x + 22, y + h - 25, 8, 4, CREAM); // paper stack
+  fillRect(x + 32, y + h - 24, 8, 3, RED);
+  speckle(x, y + h - 16, w, 14, CREAM, 16, 163);
+  clearClip();
+}
+
+// ------------------------------------------------------------------ pages
+type Panel = { scene: (x: number, y: number, w: number, h: number) => void; head: string };
+const PANELS: Panel[] = [
+  { scene: sceneUkraine, head: "12 KILLED AS RUSSIAN MISSILES HIT KYIV AND THE KANIV DAM" },
+  { scene: sceneMine, head: "SIEGE ENDS: 8 HOSTAGES DEAD, ALL 7 GUNMEN KILLED AT REKO DIQ" },
+  { scene: sceneVillage, head: "AT LEAST 50 KILLED IN RAIDS ON FIVE PLATEAU VILLAGES" },
+  { scene: sceneTunnel, head: "26 KILLED IN FUJIAN TUNNEL FIRE" },
+  { scene: sceneGaza, head: "12 GAZA CAMPS FLOODED; MENINGITIS CASES REACH 570" },
+  { scene: scenePort, head: "SAUDI ARABIA PLEDGES RESPONSE AFTER HOUTHI STRIKES" },
+  { scene: sceneTanker, head: "TANKER CATCHES FIRE NEAR FUJAIRAH; CREW SAFE" },
+  { scene: sceneClinic, head: "EBOLA PASSES 12,500 CASES AND 6,166 DEATHS" },
+  { scene: sceneAsteroid, head: "TIANWEN-2 TAKES FIRST SAMPLES FROM ASTEROID KAMO'OALEWA" },
+  { scene: sceneVote, head: "GAMBIA VOTES FOR A PRESIDENT; MARBLE COUNT UNDER WAY" },
+  { scene: scenePodium, head: "MI6 CHIEF: 600,000 RUSSIAN TROOPS KILLED IN UKRAINE" },
+  { scene: sceneAgency, head: "FBI NAMES AI ATTACK TOOL ARTEX IN NEW ADVISORY" },
+  { scene: sceneRace, head: "HADJAR TAKES MAIDEN F1 POLE AT THE ABU DHABI FINALE" },
+  { scene: sceneFootball, head: "CHELSEA BEAT 10-MAN LIVERPOOL 3-0 AT THE BRIDGE" },
+  { scene: sceneStage, head: "TRUMP GRANTS A POSTHUMOUS PARDON TO BILLIE HOLIDAY" },
+  { scene: sceneRecount, head: "RECOUNT CONFIRMS LABOUR WIN IN A CLOSE NZ ELECTORATE" },
+];
+
+const BRIEFS: string[] = [
+  "SOUTH SUDAN CLOSES VOTER REGISTRATION: 2,862,400 ON THE ROLL - NEC",
+  "736,000 PEOPLE FACE ACUTE FOOD INSECURITY IN WARRAP STATE - UNMISS",
+  "IRAN'S GUARD CLAIMS FIVE TANKERS HIT NEAR HORMUZ - NOT VERIFIED",
+  "UN CHIEF FLOATS HORMUZ-FOR-ENRICHMENT IDEA TO EASE GULF STANDOFF",
+  "DE WEVER CALLS BELGIUM COALITION TALKS FOR MONDAY TO AVERT COLLAPSE",
+  "AFD SEEKS ITS FIRST STATE PREMIER IN SAXONY-ANHALT, GERMANY",
+  "GREEK TAX PORTAL TAKEN OFFLINE BY CYBERATTACK, OFFICIALS SAY",
+  "PAPUA UNREST DEATH TOLL REACHES 62 IN INDONESIA'S EAST",
+  "QATAR KEEPS MEDIATING BETWEEN WASHINGTON AND TEHRAN AT DOHA",
+  "HEZBOLLAH VOWS MORE PROTESTS OVER LEBANON DISARMAMENT MOVES",
+  "BETHLEHEM READIES CHRISTMAS AT THE CHURCH OF THE NATIVITY",
+  "EU SENDS UKRAINE 1.8BN EUROS IN DEFENCE LOAN FINANCING",
+  "UKRAINE AND POLAND DETAIN 42 IN RUSSIAN SABOTAGE PROBE",
+  "FRANCE PLANS TO HALVE RUSSIAN TOURIST VISAS IN 2027",
+  "TRUMP NAMES MIKE WALTZ PRESS SECRETARY FROM JANUARY 1",
+  "TRUMP RENEWS PUSH FOR A $1.5 TRILLION DEFENCE BUDGET",
+  "CANADA PM CARNEY TO RECEIVE THE CHARLEMAGNE PRIZE",
+  "OBJECTS THROWN AT MACHADO OPPOSITION CONVOY IN VENEZUELA",
+  "HARDSHIP STRAINS PROTECTION FOR CUBA'S SEA TURTLES - REUTERS",
+  "LEAFLETS DROPPED OVER HAVANA CALL FOR ELECTIONS",
+  "SEVERE STORMS BRING TORNADO RISK ACROSS THE SOUTHERN PLAINS",
+  "21 MORE INFANT REMAINS FOUND AT TUAM HOME; TOTAL NOW 130",
+  "1,098-CARAT CULLINAN STAR DIAMOND UNVEILED BEFORE 2027 SALE",
+  "EUROVISION LEGEND RALPH SIEGEL DIES IN MUNICH AT 81",
+  "YOUTUBE CUTS SUBSCRIPTION PAY FOR FULLY AI-MADE SONGS",
+  "WELSH TEACHER FINALLY SECURES 12M-POUND LOTTERY WIN",
+  "BINANCE DETAILS $6.3 BILLION HEIST IN NEW DISCLOSURE",
+  "BOSTON BEATS DETROIT 117-103 IN NBA CUP QUARTERFINAL",
+  "AUSTRALIAN SWIMMERS WIN WORLD SHORT COURSE GOLDS",
+  "NAURU REQUIRES HIV TESTS FOR TRAVELLERS TRANSITING FIJI",
+  "WORLD BANK AIMS TO MATCH $100BN FUND FOR POOREST COUNTRIES",
+  "FIRST SEASONAL SNOWFALL BRINGS SMOG RELIEF TO KASHMIR",
+  "ANCIENT MAYA TOMBS UNEARTHED IN GUATEMALA",
+  "BRETON PORT MARKS 250 YEARS SINCE FRANKLIN'S ARRIVAL",
+  "RIYADH SAYS IT INTERCEPTED A MISSILE AIMED AT THE CAPITAL REGION",
+];
+
+function drawPage(): void {
+  fillRect(0, 0, W, H, CREAM);
+  speckle(0, 0, W, H, NAVY, 1200, 5001); // newsprint grain under everything
+  speckle(0, 0, W, H, RED, 60, 5002);
+  // ---------------------------------------------------------- masthead
+  fillRect(0, 0, W, 92, NAVY);
+  speckle(0, 0, W, 92, CREAM, 500, 4001); // letterpress grain in the masthead
+  halftone(0, 0, W, 92, CREAM, 0.015, 0.015, 7003);
+  speckle(0, 0, W, 92, RED, 40, 4002);
+  drawTextCentered(512, 6, "ALL THE NEWS OF A SINGLE DAY, DRAWN AND SET BY HAND", 1, CREAM);
+  drawText(16, 26, "VOL. I", 1, CREAM);
+  drawText(16, 38, "NO. 339", 1, CREAM);
+  const late = "LATE EDITION";
+  drawText(W - 16 - textWidth(late, 1), 26, late, 1, CREAM);
+  const price = "PRICE: ONE LOOK";
+  drawText(W - 16 - textWidth(price, 1), 38, price, 1, CREAM);
+  drawTextCentered(512, 16, "THE SATURDAY WORLD", 5, CREAM);
+  drawTextCentered(512, 58, "SATURDAY 5 DECEMBER 2026", 3, RED);
+  fillRect(0, 92, W, 4, RED);
+  // --------------------------------------------------------- stat strip
+  fillRect(14, 100, 996, 24, RED);
+  drawTextCentered(512, 109, "MARKET CLOSES - S&P 500 7,297.07 -1.47% - NASDAQ -2.37% - NIKKEI -2.70% - FTSE +0.46% - DAX +0.40% - BRENT $91.63 - GOLD $3,783.3 +0.33%", 1, CREAM);
+  // --------------------------------------------------------------- hero
+  sceneHero(14, 132, 542, 256);
+  frameRect(14, 132, 542, 256, NAVY, 2);
+  drawTextBold(570, 136, "THE LEAD - HORMUZ", 2, RED);
+  const heroLines = ["PILOT RESCUED", "AFTER F-16", "GOES DOWN", "NEAR HORMUZ"];
+  heroLines.forEach((s, i) => drawTextBold(570, 158 + i * 32, s, 4, NAVY));
+  fillRect(570, 288, 440, 3, RED);
+  const heroBody = [
+    "A US AIR FORCE F-16 WENT DOWN OVER THE STRAIT OF HORMUZ.",
+    "THE PILOT EJECTED AND WAS PULLED FROM THE SEA BY A SARONIC",
+    "CORSAIR DRONE BOAT OFF THE COAST OF OMAN, THEN FLOWN OUT BY",
+    "RESCUE HELICOPTERS. CENTCOM SAYS HE IS IN GOOD CONDITION",
+    "AND THE CAUSE IS UNDER INVESTIGATION. TEHRAN OFFERED RIVAL",
+    "ACCOUNTS; WASHINGTON SAYS NOTHING IS YET CONFIRMED.",
+  ];
+  heroBody.forEach((s, i) => drawText(570, 300 + i * 11, s, 1, NAVY));
+  drawText(570, 374, "PICTURE: THE RESCUE, DRAWN FROM THE DAY'S REPORTS", 1, RED);
+  // ----------------------------------------------------------- timeline
+  fillRect(14, 394, 996, 38, NAVY);
+  drawTextBold(24, 409, "UTC", 2, RED);
+  line(120, 413, 996, 413, CREAM, 1);
+  const marks: Array<{ x: number; label: string; above: boolean }> = [
+    { x: 268, label: "03:59 TIANWEN-2 TOUCHES THE ASTEROID", above: true },
+    { x: 578, label: "12:30 CHELSEA 3-0 LIVERPOOL", above: false },
+    { x: 634, label: "14:00 HADJAR ON POLE, ABU DHABI", above: true },
+    { x: 742, label: "17:00 GAMBIA POLLS CLOSE", above: false },
+    { x: 928, label: "LATE: REKO DIQ SIEGE ENDS", above: true },
+  ];
+  for (const m of marks) {
+    disc(m.x, 413, 3, RED);
+    if (m.above) {
+      line(m.x, 410, m.x, 404, CREAM, 1);
+      drawText(m.x - Math.floor(textWidth(m.label, 1) / 2), 397, m.label, 1, CREAM);
+    } else {
+      line(m.x, 416, m.x, 420, CREAM, 1);
+      drawText(m.x - Math.floor(textWidth(m.label, 1) / 2), 422, m.label, 1, CREAM);
+    }
+  }
+  // ------------------------------------------------------------- panels
+  const colW = 243;
+  const rowH = 84;
+  PANELS.forEach((p, i) => {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = 14 + col * (colW + 7);
+    const y = 440 + row * (rowH + 6);
+    frameRect(x, y, colW, rowH, NAVY, 1);
+    fillRect(x, y, colW, 3, RED);
+    p.scene(x + 3, y + 5, colW - 6, 48);
+    // A halftone grain over the artwork only, like ink on newsprint.
+    setClip(x + 3, y + 5, colW - 6, 48);
+    speckle(x + 3, y + 5, colW - 6, 48, NAVY, 380, 6000 + i * 2);
+    speckle(x + 3, y + 5, colW - 6, 48, CREAM, 380, 6001 + i * 2);
+    halftone(x + 3, y + 5, colW - 6, 48, NAVY, 0.018, 0.018, 8000 + i * 2);
+    halftone(x + 3, y + 5, colW - 6, 48, CREAM, 0.018, 0.018, 8001 + i * 2);
+    clearClip();
+    const lines = wrapText(p.head, 1, colW - 10);
+    lines.slice(0, 2).forEach((s, li) => drawTextBold(x + 5, y + 58 + li * 11, s, 1, NAVY));
+  });
+  // ------------------------------------------------------------- briefs
+  drawTextBold(14, 802, "IN BRIEF", 2, RED);
+  drawTextBold(14 + textWidth("IN BRIEF", 2) + 12, 802, "- 35 MORE STORIES OF THE DAY", 2, NAVY);
+  fillRect(14, 820, 996, 2, NAVY);
+  BRIEFS.forEach((b, i) => {
+    const col = i < 18 ? 0 : 1;
+    const row = i < 18 ? i : i - 18;
+    const x = col === 0 ? 14 : 524;
+    const y = 828 + row * 10;
+    fillRect(x, y + 2, 3, 3, RED);
+    drawText(x + 8, y, b, 1, NAVY);
+  });
+  drawTextCentered(512, 1009, "SET IN THREE INKS ONLY: NAVY, CREAM AND RED - EVERY STORY LOGGED WITH ITS SOURCE", 1, NAVY);
+  // A printer's frame around the whole page, with corner ornaments.
+  frameRect(3, 3, W - 6, H - 6, NAVY, 1);
+  for (const [fx, fy] of [[10, 98], [W - 13, 98], [10, H - 12], [W - 13, H - 12]] as Array<[number, number]>) {
+    fillRect(fx, fy, 3, 3, RED);
+  }
+}
+
+// ------------------------------------------------------------------- main
+drawPage();
+const png = encodePng();
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+mkdirSync(outDir, { recursive: true });
+writeFileSync(join(outDir, "entry.png"), png);
+console.log(`entry.png written: ${png.length} bytes`);
